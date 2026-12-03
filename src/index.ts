@@ -117,10 +117,20 @@ export {
   type StoredTaskPhase,
   type StoredTaskStatus,
   type TaskReadOptions,
+  type RecoveryClaimInput,
 } from "./runtime/storage/sqlite-conversation-store.ts";
+
+export {
+  AuditIntegrityError,
+  SqliteRuntimeStore,
+  type PersistentToolAuditEvent,
+  type SqliteRuntimeStoreOptions,
+} from "./runtime/storage/sqlite-runtime-store.ts";
 
 export {
   assessTaskRecovery,
   type RecoveryDisposition,
   type TaskRecoveryAssessment,
+  type RecoveryAuditReader,
+  TaskRecoveryError,
 } from "./runtime/recovery.ts";

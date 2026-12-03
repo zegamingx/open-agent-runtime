@@ -137,6 +137,17 @@ test("persists metadata-only audit records and verifies the HMAC chain after res
     code: "AUTHORIZED",
     secretArgument: "must-not-be-persisted",
   });
+  await assert.rejects(first.store.append({
+    eventType: "tool.execution",
+    timestampMs: now + 1,
+    requestId: "request-001",
+    userId: "user-001",
+    agentId: "agent-planner",
+    toolId: "documents.read",
+    action: "get",
+    status: "authorized",
+    code: "AUTHORIZED",
+  }));
   first.store.close();
 
   const second = openStore(directory, keys);
@@ -146,6 +157,40 @@ test("persists metadata-only audit records and verifies the HMAC chain after res
   assert.equal(JSON.stringify(events).includes("must-not-be-persisted"), false);
   second.store.verifyAuditIntegrity();
   second.store.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("migrates schema v1 by adding the unique authorization idempotency index", async () => {
+  const directory = createDirectory();
+  const keys = createKeys();
+  const first = openStore(directory, keys);
+  await first.store.append({
+    eventType: "tool.execution",
+    timestampMs: now,
+    requestId: "migration-request",
+    userId: "user-001",
+    agentId: "agent-planner",
+    toolId: "documents.read",
+    action: "get",
+    status: "authorized",
+    code: "AUTHORIZED",
+  });
+  first.store.close();
+
+  const database = new Database(join(directory, "runtime.sqlite"));
+  database.exec("DROP INDEX IF EXISTS runtime_audit_authorization_request_unique_idx; PRAGMA user_version = 1;");
+  database.close();
+
+  const migrated = openStore(directory, keys);
+  const metadata = new Database(join(directory, "runtime.sqlite"));
+  assert.equal(metadata.pragma("user_version", { simple: true }), 2);
+  const index = metadata.prepare(
+    "SELECT name FROM sqlite_master WHERE type='index' AND name=?",
+  ).get("runtime_audit_authorization_request_unique_idx");
+  assert.ok(index);
+  metadata.close();
+  assert.equal(migrated.store.readAuditEvents().length, 1);
+  migrated.store.close();
   rmSync(directory, { recursive: true, force: true });
 });
 

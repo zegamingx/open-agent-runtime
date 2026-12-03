@@ -31,7 +31,8 @@ export type RuntimeFailureCode =
   | "INVALID_REQUEST" | "ABORTED" | "PROVIDER_FAILURE" | "PROVIDER_PROTOCOL_ERROR"
   | "OUTPUT_LIMIT_EXCEEDED" | "CONTEXT_LIMIT_EXCEEDED" | "PROVIDER_TURN_LIMIT_EXCEEDED"
   | "TOOL_CALL_LIMIT_EXCEEDED" | "TOOL_EXECUTION_FAILED" | "APPROVAL_RESOLUTION_FAILED"
-  | "TOOL_EXECUTION_NOT_AVAILABLE" | "JOURNAL_FAILURE";
+  | "TOOL_EXECUTION_NOT_AVAILABLE" | "JOURNAL_FAILURE" | "TASK_NOT_FOUND"
+  | "RECOVERY_STATE_INVALID" | "PROVIDER_RETRY_REQUIRED";
 export class AgentRuntimeError extends Error {
   readonly code: RuntimeFailureCode;
   constructor(code: RuntimeFailureCode, message: string, options?: ErrorOptions) {

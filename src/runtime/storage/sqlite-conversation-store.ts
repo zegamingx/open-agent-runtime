@@ -79,6 +79,17 @@ export interface TaskReadOptions {
   readonly limit?: number;
 }
 
+export interface RecoveryClaimInput {
+  readonly taskId: string;
+  readonly userId: string;
+  readonly agentId: string;
+  readonly providerId: string;
+  readonly expectedRevision: number;
+  readonly nowMs: number;
+  readonly expiresAtMs: number;
+  readonly token: string;
+}
+
 interface ConversationRow {
   readonly conversation_id: string; readonly user_id: string; readonly agent_id: string; readonly provider_id: string;
   readonly revision: number; readonly created_at_ms: number; readonly updated_at_ms: number;
@@ -412,6 +423,99 @@ export class SqliteConversationStore {
           providerId:identity.providerId,revision:nextTask.revision,status:nextTask.status,phase:nextTask.phase,
           createdAtMs:nextTask.created_at_ms,updatedAtMs,checkpoint}),
       };
+    });
+    return tx.immediate();
+  }
+
+  /**
+   * Atomically claims a recoverable task using its current revision.
+   * The lease is encrypted with the checkpoint and renewed by subsequent
+   * runtime checkpoints. A competing recovery attempt cannot claim the same
+   * revision or replace a live lease.
+   */
+  claimRecovery(input: RecoveryClaimInput): StoredTask {
+    this.#assertOpen();
+    const taskId = requireText(input.taskId, "taskId");
+    const userId = requireText(input.userId, "userId");
+    const agentId = requireText(input.agentId, "agentId");
+    const providerId = requireText(input.providerId, "providerId");
+    const expectedRevision = requireRevision(input.expectedRevision, "expectedRevision");
+    const nowMs = requireTimestamp(input.nowMs, "nowMs");
+    const expiresAtMs = requireTimestamp(input.expiresAtMs, "expiresAtMs");
+    const token = requireText(input.token, "token", 256);
+    if (expiresAtMs <= nowMs || expiresAtMs - nowMs > 3_600_000) {
+      throw new RangeError("Recovery lease must expire within one hour");
+    }
+
+    const tx = this.#database.transaction(() => {
+      const row = this.#database.prepare(
+        "SELECT * FROM oar_tasks WHERE task_id=? AND user_id=? AND agent_id=? AND provider_id=?",
+      ).get(taskId, userId, agentId, providerId) as TaskRow | undefined;
+      if (row === undefined) throw new ConversationConflictError("Task no longer exists for this owner");
+      if (row.revision !== expectedRevision) throw new ConversationConflictError("Recovery claim revision is stale");
+      const task = this.#decodeTask(row);
+      if (
+        task.status === "completed" || task.status === "failed" ||
+        task.status === "interrupted" || task.phase === "terminal"
+      ) {
+        throw new ConversationConflictError("Terminal tasks cannot be claimed for recovery");
+      }
+
+      const existingLease = task.checkpoint["recoveryLease"];
+      if (existingLease !== undefined) {
+        if (
+          existingLease === null || typeof existingLease !== "object" ||
+          Array.isArray(existingLease) ||
+          typeof existingLease["token"] !== "string" ||
+          typeof existingLease["expiresAtMs"] !== "number" ||
+          !Number.isSafeInteger(existingLease["expiresAtMs"])
+        ) {
+          throw new ConversationIntegrityError("Recovery lease checkpoint is malformed");
+        }
+        if (existingLease["expiresAtMs"] > nowMs) {
+          throw new ConversationConflictError("Task is already claimed by another recovery attempt");
+        }
+      }
+
+      const checkpoint = validateCheckpoint({
+        ...task.checkpoint,
+        recoveryLease: { token, expiresAtMs },
+      }, this.#maxTaskBytes);
+      const nextTask = {
+        task_id: task.taskId,
+        conversation_id: task.conversationId,
+        user_id: task.userId,
+        agent_id: task.agentId,
+        provider_id: task.providerId,
+        revision: task.revision + 1,
+        status: "running" as const,
+        phase: task.phase,
+        created_at_ms: task.createdAtMs,
+        updated_at_ms: Math.max(task.updatedAtMs, nowMs),
+      };
+      const cipher = encrypt(this.#encryptionKey, JSON.stringify(checkpoint), taskAad(nextTask));
+      const result = this.#database.prepare(
+        "UPDATE oar_tasks SET revision=?,status=?,updated_at_ms=?,nonce=?,ciphertext=?,auth_tag=? " +
+        "WHERE task_id=? AND user_id=? AND agent_id=? AND provider_id=? AND revision=?",
+      ).run(
+        nextTask.revision, nextTask.status, nextTask.updated_at_ms,
+        cipher.nonce, cipher.ciphertext, cipher.authTag,
+        taskId, userId, agentId, providerId, expectedRevision,
+      );
+      if (result.changes !== 1) throw new ConversationConflictError("Concurrent recovery claim detected");
+      return Object.freeze({
+        taskId: nextTask.task_id,
+        conversationId: nextTask.conversation_id,
+        userId: nextTask.user_id,
+        agentId: nextTask.agent_id,
+        providerId: nextTask.provider_id,
+        revision: nextTask.revision,
+        status: nextTask.status,
+        phase: nextTask.phase,
+        createdAtMs: nextTask.created_at_ms,
+        updatedAtMs: nextTask.updated_at_ms,
+        checkpoint,
+      });
     });
     return tx.immediate();
   }

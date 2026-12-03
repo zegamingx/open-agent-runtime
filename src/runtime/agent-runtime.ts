@@ -6,7 +6,9 @@ import type {
 import { AgentRuntimeError, RuntimeJournalError, ToolExecutionUnavailableError } from "./contracts.ts";
 import type { AgentRunRequest, AgentRunResult, AgentToolExecutionSummary } from "./contracts.ts";
 import type { RuntimeEventJournal } from "./event-journal.ts";
-import type { ToolExecutionResult, ToolExecutor } from "./tools/tool-executor.ts";
+import type { ToolExecutionResult, ToolExecutionStatus, ToolExecutor } from "./tools/tool-executor.ts";
+import { assessTaskRecovery, TaskRecoveryError } from "./recovery.ts";
+import type { RecoveryAuditReader } from "./recovery.ts";
 import type {
   ConversationIdentity, SqliteConversationStore, StoredTaskPhase, StoredTaskStatus,
 } from "./storage/sqlite-conversation-store.ts";
@@ -25,6 +27,9 @@ export interface AgentRuntimeOptions {
   readonly journal: RuntimeEventJournal;
   /** Optional encrypted persistence supplied by the host; the runtime never creates or stores keys. */
   readonly conversationStore?: SqliteConversationStore;
+  /** Must read from the same durable audit sink used by ToolExecutor. */
+  readonly recoveryAuditReader?: RecoveryAuditReader;
+  readonly recoveryLeaseDurationMs?: number;
   readonly toolExecutor?: ToolExecutor;
   readonly resolveApprovalId?: AgentApprovalResolver;
   readonly agentId?: string;
@@ -160,6 +165,7 @@ interface RuntimePersistenceState {
   conversationRevision: number;
   taskRevision: number;
   updatedAtMs: number;
+  leaseToken: string;
   status: StoredTaskStatus;
   phase: StoredTaskPhase;
 }
@@ -169,6 +175,8 @@ export class AgentRuntime {
   readonly #provider: ModelProvider;
   readonly #journal: RuntimeEventJournal;
   readonly #conversationStore: SqliteConversationStore | undefined;
+  readonly #recoveryAuditReader: RecoveryAuditReader | undefined;
+  readonly #recoveryLeaseDurationMs: number;
   readonly #toolExecutor: ToolExecutor | undefined;
   readonly #resolveApprovalId: AgentApprovalResolver | undefined;
   readonly #agentId: string;
@@ -186,6 +194,13 @@ export class AgentRuntime {
     this.#provider = options.provider;
     this.#journal = options.journal;
     this.#conversationStore = options.conversationStore;
+    this.#recoveryAuditReader = options.recoveryAuditReader;
+    this.#recoveryLeaseDurationMs = options.recoveryLeaseDurationMs ?? 300_000;
+    if (
+      !Number.isSafeInteger(this.#recoveryLeaseDurationMs) ||
+      this.#recoveryLeaseDurationMs < 1_000 ||
+      this.#recoveryLeaseDurationMs > 3_600_000
+    ) throw new RangeError("recoveryLeaseDurationMs must be between 1000 and 3600000");
     this.#toolExecutor = options.toolExecutor;
     this.#resolveApprovalId = options.resolveApprovalId;
     this.#agentId = options.agentId ?? "agent.default";
@@ -207,6 +222,530 @@ export class AgentRuntime {
     ];
     for (const [name,value] of limits) {
       if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(name+" must be a positive safe integer");
+    }
+  }
+
+  #restoreStoredToolCalls(
+    messages: readonly ProviderMessage[],
+    maxArgumentBytes: number,
+  ): readonly ProposedToolCall[] {
+    let assistantMessage: ProviderMessage | undefined;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message?.role === "assistant" && message.toolCalls !== undefined) {
+        assistantMessage = message;
+        break;
+      }
+    }
+    if (assistantMessage === undefined || assistantMessage.toolCalls === undefined) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The checkpoint has no persisted assistant tool-call batch.");
+    }
+    if (assistantMessage.toolCalls.length === 0) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The persisted tool-call batch is empty.");
+    }
+    const restored: ProposedToolCall[] = [];
+    const ids = new Set<string>();
+    for (const candidate of assistantMessage.toolCalls) {
+      if (candidate === null || typeof candidate !== "object") {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A persisted tool call is malformed.");
+      }
+      const keys = Object.keys(candidate as object).sort();
+      const call = candidate as ProposedToolCall;
+      if (
+        keys.length !== 4 || keys[0] !== "action" || keys[1] !== "arguments" ||
+        keys[2] !== "id" || keys[3] !== "toolId" ||
+        typeof call.id !== "string" || call.id.trim().length === 0 || call.id.length > 256 ||
+        typeof call.toolId !== "string" || call.toolId.trim().length === 0 || call.toolId.length > 128 ||
+        typeof call.action !== "string" || call.action.trim().length === 0 || call.action.length > 128 ||
+        call.arguments === null || typeof call.arguments !== "object" || Array.isArray(call.arguments) ||
+        ids.has(call.id)
+      ) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A persisted tool call has an invalid identity or argument shape.");
+      }
+      let argumentsSnapshot: JsonValue;
+      try { argumentsSnapshot = createJsonSnapshot(call.arguments, maxArgumentBytes).value; }
+      catch (cause) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A persisted tool call exceeds the configured argument limit.", { cause });
+      }
+      if (argumentsSnapshot === null || typeof argumentsSnapshot !== "object" || Array.isArray(argumentsSnapshot)) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A persisted tool call requires a JSON object for arguments.");
+      }
+      ids.add(call.id);
+      restored.push(Object.freeze({
+        id: call.id,
+        toolId: call.toolId,
+        action: call.action,
+        arguments: argumentsSnapshot,
+      }));
+    }
+    return Object.freeze(restored);
+  }
+  
+  /**
+   * Resumes a durable task from its last atomic conversation/checkpoint write.
+   * Tool-dispatch recovery requires a verified audit reader; provider retries
+   * after an in-flight provider request require explicit caller opt-in.
+   */
+  async resumeTask(
+    taskId: string,
+    options: { readonly userId: string; readonly signal?: AbortSignal; readonly retryProvider?: boolean },
+  ): Promise<AgentRunResult> {
+    const store = this.#conversationStore;
+    if (store === undefined) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Task recovery requires an encrypted conversation store.");
+    }
+    if (
+      typeof taskId !== "string" || taskId.trim().length === 0 || taskId.length > 256 ||
+      typeof options.userId !== "string" || options.userId.trim().length === 0
+    ) {
+      throw new AgentRuntimeError("INVALID_REQUEST", "taskId and userId must be non-empty strings.");
+    }
+    options.signal?.throwIfAborted();
+
+    const task = store.getTask(taskId, {
+      userId: options.userId,
+      agentId: this.#agentId,
+      providerId: this.#provider.id,
+    });
+    if (task === undefined) throw new AgentRuntimeError("TASK_NOT_FOUND", "The requested recoverable task does not exist for this owner and runtime.");
+    const identity: ConversationIdentity = Object.freeze({
+      conversationId: task.conversationId,
+      userId: task.userId,
+      agentId: task.agentId,
+      providerId: task.providerId,
+    });
+    const conversation = store.getConversation(identity);
+    if (conversation === undefined) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The task conversation is missing for its persisted owner.");
+    }
+
+    let auditEvents = [] as ReturnType<RecoveryAuditReader["readAuditEvents"]>;
+    let auditIntegrityVerified = false;
+    if (task.phase === "tool-dispatching" && this.#recoveryAuditReader !== undefined) {
+      try {
+        auditEvents = this.#recoveryAuditReader.readAuditEvents();
+        auditIntegrityVerified = true;
+      } catch {
+        // An unavailable or invalid chain is deliberately treated as unverified.
+      }
+    }
+    const assessment = assessTaskRecovery(task, auditEvents, auditIntegrityVerified);
+    if (assessment.disposition === "terminal") throw new TaskRecoveryError(assessment);
+    if (assessment.disposition === "provider-retry-required" && options.retryProvider !== true) {
+      throw new AgentRuntimeError(
+        "PROVIDER_RETRY_REQUIRED",
+        "The previous provider request may have completed. Retry only with retryProvider: true.",
+      );
+    }
+    if (
+      assessment.disposition !== "safe-to-resume" &&
+      assessment.disposition !== "provider-retry-required" &&
+      assessment.disposition !== "safe-to-dispatch"
+    ) throw new TaskRecoveryError(assessment);
+
+    const checkpoint = task.checkpoint;
+    const readCounter = (key: string): number => {
+      const value = checkpoint[key];
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Checkpoint counter " + key + " is invalid.");
+      }
+      return value;
+    };
+    if (checkpoint["schemaVersion"] !== 1) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The task checkpoint schema version is unsupported.");
+    }
+    let providerTurns = readCounter("providerTurns");
+    let totalToolCalls = readCounter("totalToolCalls");
+    let totalOutputCharacters = readCounter("totalOutputCharacters");
+    let nextToolCallIndex = readCounter("nextToolCallIndex");
+    let pendingToolCallCount = readCounter("pendingToolCallCount");
+    const maxOutputTokensValue = checkpoint["maxOutputTokens"];
+    if (
+      maxOutputTokensValue !== null &&
+      (typeof maxOutputTokensValue !== "number" || !Number.isSafeInteger(maxOutputTokensValue) || maxOutputTokensValue < 1)
+    ) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Checkpoint maxOutputTokens is invalid.");
+    const maxOutputTokens = maxOutputTokensValue === null ? undefined : maxOutputTokensValue;
+    if (
+      providerTurns > this.#maxProviderTurns ||
+      totalToolCalls > this.#maxToolCalls ||
+      totalOutputCharacters > this.#maxOutputCharacters
+    ) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Checkpoint counters exceed the runtime's configured budgets.");
+
+    const rawObservedIds = checkpoint["observedToolCallIds"];
+    if (!Array.isArray(rawObservedIds) || rawObservedIds.some((value) => typeof value !== "string")) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Checkpoint observedToolCallIds is invalid.");
+    }
+    const observedToolCallIds = new Set(rawObservedIds as readonly string[]);
+    if (observedToolCallIds.size !== rawObservedIds.length) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Checkpoint contains duplicate observed tool-call IDs.");
+    }
+    const persistedCalls = conversation.messages.flatMap((message) =>
+      message.role === "assistant" && message.toolCalls !== undefined ? [...message.toolCalls] : [],
+    );
+    if (
+      persistedCalls.length !== totalToolCalls ||
+      new Set(persistedCalls.map((call) => call.id)).size !== persistedCalls.length ||
+      persistedCalls.some((call) => !observedToolCallIds.has(call.id)) ||
+      observedToolCallIds.size !== totalToolCalls
+    ) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Persisted provider tool calls do not match the checkpoint's observed IDs and counter.");
+    const rawExecutions = checkpoint["toolExecutions"];
+    if (!Array.isArray(rawExecutions)) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Checkpoint toolExecutions is invalid.");
+    }
+    const allowedStatuses: readonly ToolExecutionStatus[] = [
+      "executed", "denied", "approval-required", "invalid-arguments",
+      "unknown-tool", "aborted", "failed",
+    ];
+    const toolExecutions: AgentToolExecutionSummary[] = rawExecutions.map((value) => {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A checkpoint tool execution is malformed.");
+      }
+      const item = value as Readonly<Record<string, JsonValue>>;
+      const status = item["status"];
+      if (
+        typeof item["toolCallId"] !== "string" || typeof item["toolId"] !== "string" ||
+        typeof item["action"] !== "string" || typeof item["code"] !== "string" ||
+        typeof status !== "string" || !allowedStatuses.includes(status as ToolExecutionStatus)
+      ) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A checkpoint tool execution has an invalid shape.");
+      return Object.freeze({
+        toolCallId: item["toolCallId"],
+        toolId: item["toolId"],
+        action: item["action"],
+        status: status as ToolExecutionStatus,
+        code: item["code"],
+      });
+    });
+    const persistedToolMessages = conversation.messages.filter((message) => message.role === "tool");
+    if (persistedToolMessages.length !== toolExecutions.length) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Persisted tool messages and execution summaries have different counts.");
+    }
+    for (const [index, message] of persistedToolMessages.entries()) {
+      const summary = toolExecutions[index];
+      if (summary === undefined || message.toolCallId !== summary.toolCallId) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A persisted tool result is out of order or has a mismatched call ID.");
+      }
+      let parsedResult: unknown;
+      try { parsedResult = JSON.parse(message.content); }
+      catch (cause) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A persisted tool result is not valid JSON.", { cause });
+      }
+      if (parsedResult === null || typeof parsedResult !== "object" || Array.isArray(parsedResult)) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A persisted tool result has an invalid shape.");
+      }
+      const parsedRecord = parsedResult as Readonly<Record<string, unknown>>;
+      if (parsedRecord["status"] !== summary.status || parsedRecord["code"] !== summary.code) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A persisted tool result does not match its execution summary.");
+      }
+    }
+
+    const messages: ProviderMessage[] = [...conversation.messages];
+    const isToolPhase = task.phase === "tool-pending" || task.phase === "tool-dispatching";
+    const pendingCalls = isToolPhase ? this.#restoreStoredToolCalls(messages, this.#maxToolArgumentBytes) : undefined;
+    if (isToolPhase && pendingCalls === undefined) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The pending tool batch is missing.");
+    }
+    if (pendingCalls !== undefined) {
+      if (pendingToolCallCount !== pendingCalls.length || nextToolCallIndex >= pendingToolCallCount) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The pending tool index does not match the persisted tool-call batch.");
+      }
+      const toolCallIds = new Set(pendingCalls.map((call) => call.id));
+      const completedIds = messages
+        .filter((message) => message.role === "tool" && message.toolCallId !== undefined && toolCallIds.has(message.toolCallId))
+        .map((message) => message.toolCallId as string);
+      if (
+        completedIds.length !== nextToolCallIndex ||
+        new Set(completedIds).size !== completedIds.length ||
+        pendingCalls.slice(0, nextToolCallIndex).some((call) => !completedIds.includes(call.id)) ||
+        pendingCalls.slice(nextToolCallIndex).some((call) => completedIds.includes(call.id))
+      ) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Persisted tool results do not match the checkpoint's next tool index.");
+    } else if (nextToolCallIndex !== pendingToolCallCount) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A provider-phase checkpoint still has uncompleted tool calls.");
+    }
+
+    const activeValue = checkpoint["activeToolDispatch"];
+    let activeToolDispatch: Readonly<{ requestId: string; toolCallId: string; toolId: string; action: string }> | undefined;
+    if (task.phase === "tool-dispatching") {
+      if (activeValue === null || typeof activeValue !== "object" || Array.isArray(activeValue)) {
+        throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The active tool dispatch checkpoint is missing.");
+      }
+      const activeCalls = pendingCalls;
+      if (activeCalls === undefined) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The pending tool batch is missing.");
+      const active = activeValue as Readonly<Record<string, JsonValue>>;
+      if (
+        typeof active["requestId"] !== "string" || typeof active["toolCallId"] !== "string" ||
+        typeof active["toolId"] !== "string" || typeof active["action"] !== "string"
+      ) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The active tool dispatch identity is invalid.");
+      const expectedCall = activeCalls[nextToolCallIndex];
+      if (
+        expectedCall === undefined || active["toolCallId"] !== expectedCall.id ||
+        active["toolId"] !== expectedCall.toolId || active["action"] !== expectedCall.action
+      ) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "The active tool dispatch does not match the next persisted tool call.");
+      activeToolDispatch = Object.freeze({
+        requestId: active["requestId"],
+        toolCallId: active["toolCallId"],
+        toolId: active["toolId"],
+        action: active["action"],
+      });
+    } else if (activeValue !== undefined) {
+      throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "A non-dispatch checkpoint must not contain an active tool dispatch.");
+    }
+    if (pendingCalls !== undefined && this.#toolExecutor === undefined) throw new ToolExecutionUnavailableError();
+    if (options.retryProvider === true && task.phase !== "awaiting-provider") {
+      throw new AgentRuntimeError("INVALID_REQUEST", "retryProvider is only valid for an awaiting-provider task.");
+    }
+
+    const leaseToken = this.#createId();
+    const claimedAtMs = this.#now();
+    const claimedTask = store.claimRecovery({
+      taskId: task.taskId,
+      userId: task.userId,
+      agentId: task.agentId,
+      providerId: task.providerId,
+      expectedRevision: task.revision,
+      nowMs: claimedAtMs,
+      expiresAtMs: claimedAtMs + this.#recoveryLeaseDurationMs,
+      token: leaseToken,
+    });
+    const persistence: RuntimePersistenceState = {
+      taskId: task.taskId,
+      identity,
+      conversationRevision: conversation.revision,
+      taskRevision: claimedTask.revision,
+      updatedAtMs: claimedTask.updatedAtMs,
+      leaseToken,
+      status: claimedTask.status,
+      phase: claimedTask.phase,
+    };
+    let currentPhase: StoredTaskPhase = claimedTask.phase;
+    const startedAtMs = task.createdAtMs;
+    const persist = (status: StoredTaskStatus, phase: StoredTaskPhase, failureCode?: string): void => {
+      const nowMs = Math.max(persistence.updatedAtMs, this.#now());
+      const checkpointState: Record<string, JsonValue> = {
+        schemaVersion: 1,
+        providerTurns,
+        totalToolCalls,
+        totalOutputCharacters,
+        maxOutputTokens: maxOutputTokens ?? null,
+        observedToolCallIds: [...observedToolCallIds],
+        toolExecutions: toolExecutions.map((execution) => ({
+          toolCallId: execution.toolCallId, toolId: execution.toolId, action: execution.action,
+          status: execution.status, code: execution.code,
+        })),
+        nextToolCallIndex,
+        pendingToolCallCount,
+        ...(activeToolDispatch === undefined ? {} : { activeToolDispatch }),
+        ...(status === "completed" || status === "failed" || status === "interrupted" || status === "needs-attention"
+          ? {}
+          : { recoveryLease: { token: leaseToken, expiresAtMs: nowMs + this.#recoveryLeaseDurationMs } }),
+        ...(failureCode === undefined ? {} : { failureCode }),
+      };
+      const result = store.checkpoint({
+        conversation: { ...identity, expectedRevision: persistence.conversationRevision, messages },
+        task: {
+          taskId: task.taskId, userId: task.userId, agentId: task.agentId, providerId: task.providerId,
+          expectedRevision: persistence.taskRevision, status, phase, checkpoint: checkpointState,
+        },
+        updatedAtMs: nowMs,
+      });
+      persistence.conversationRevision = result.conversation.revision;
+      persistence.taskRevision = result.task.revision;
+      persistence.updatedAtMs = nowMs;
+      persistence.status = result.task.status;
+      persistence.phase = result.task.phase;
+      currentPhase = result.task.phase;
+    };
+
+    let pendingBatch = pendingCalls;
+    let retryInFlightProvider = task.phase === "awaiting-provider";
+    try {
+      while (true) {
+        options.signal?.throwIfAborted();
+        if (pendingBatch !== undefined) {
+          if (this.#toolExecutor === undefined) throw new ToolExecutionUnavailableError();
+          while (nextToolCallIndex < pendingBatch.length) {
+            options.signal?.throwIfAborted();
+            const toolCall = pendingBatch[nextToolCallIndex];
+            if (toolCall === undefined) throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Next persisted tool call is missing.");
+            if (activeToolDispatch === undefined) {
+              activeToolDispatch = Object.freeze({
+                requestId: this.#createId(),
+                toolCallId: toolCall.id,
+                toolId: toolCall.toolId,
+                action: toolCall.action,
+              });
+            } else if (
+              activeToolDispatch.toolCallId !== toolCall.id ||
+              activeToolDispatch.toolId !== toolCall.toolId ||
+              activeToolDispatch.action !== toolCall.action
+            ) {
+              throw new AgentRuntimeError("RECOVERY_STATE_INVALID", "Active dispatch identity changed during recovery.");
+            }
+            persist("running", "tool-dispatching");
+            const invocation = Object.freeze({
+              requestId: activeToolDispatch.requestId,
+              userId: task.userId,
+              agentId: this.#agentId,
+              toolId: toolCall.toolId,
+              action: toolCall.action,
+              arguments: toolCall.arguments,
+              ...(options.signal === undefined ? {} : { signal: options.signal }),
+            });
+            let execution: ToolExecutionResult;
+            try { execution = await this.#toolExecutor.execute(invocation); }
+            catch (cause) {
+              throw new AgentRuntimeError("TOOL_EXECUTION_FAILED", "The recovered tool execution boundary failed without a verified outcome.", { cause });
+            }
+            if (execution.status === "approval-required" && this.#resolveApprovalId !== undefined) {
+              let approvalId: string | undefined;
+              try {
+                approvalId = await this.#resolveApprovalId(Object.freeze({
+                  sessionId: task.taskId, userId: task.userId, agentId: this.#agentId, toolCall,
+                  ...(options.signal === undefined ? {} : { signal: options.signal }),
+                }));
+              } catch (cause) {
+                throw new AgentRuntimeError("APPROVAL_RESOLUTION_FAILED", "The host approval resolver failed during recovery.", { cause });
+              }
+              options.signal?.throwIfAborted();
+              if (approvalId !== undefined) {
+                if (
+                  typeof approvalId !== "string" || approvalId.trim().length === 0 ||
+                  approvalId.length > 1_024 || approvalId.includes("\u0000")
+                ) throw new AgentRuntimeError("APPROVAL_RESOLUTION_FAILED", "The host approval resolver returned an invalid reference.");
+                try { execution = await this.#toolExecutor.execute(Object.freeze({ ...invocation, approvalId })); }
+                catch (cause) {
+                  throw new AgentRuntimeError("TOOL_EXECUTION_FAILED", "The approved recovered tool execution failed without a verified outcome.", { cause });
+                }
+              }
+            }
+            if (execution.status === "aborted") {
+              options.signal?.throwIfAborted();
+              throw new AgentRuntimeError("ABORTED", "Recovered tool execution was aborted.");
+            }
+            if (execution.status === "failed") {
+              throw new AgentRuntimeError("TOOL_EXECUTION_FAILED", "Recovered tool execution did not produce a verified result (" + execution.code + ").");
+            }
+            toolExecutions.push(Object.freeze({
+              toolCallId: toolCall.id, toolId: toolCall.toolId, action: toolCall.action,
+              status: execution.status, code: execution.code,
+            }));
+            messages.push(Object.freeze({
+              role: "tool", toolCallId: toolCall.id, content: serializeToolResult(execution),
+            }));
+            if (measureContextCharacters(messages) > this.#maxContextCharacters) {
+              throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED", "Recovered tool results exceed the configured context limit.");
+            }
+            activeToolDispatch = undefined;
+            nextToolCallIndex += 1;
+            persist("running", nextToolCallIndex === pendingBatch.length ? "provider-pending" : "tool-pending");
+          }
+          pendingBatch = undefined;
+          continue;
+        }
+
+        options.signal?.throwIfAborted();
+        if (!retryInFlightProvider) providerTurns += 1;
+        retryInFlightProvider = false;
+        if (providerTurns > this.#maxProviderTurns) {
+          throw new AgentRuntimeError("PROVIDER_TURN_LIMIT_EXCEEDED", "The recovered run reached its configured provider-turn limit.");
+        }
+        if (measureContextCharacters(messages) > this.#maxContextCharacters) {
+          throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED", "The recovered provider context exceeds the configured limit.");
+        }
+        persist("running", "awaiting-provider");
+        await this.#append("provider.requested", task.taskId, task.userId, { messageCount: messages.length });
+        const providerRequest: ProviderRequest = Object.freeze({
+          messages: Object.freeze([...messages]),
+          ...(this.#toolExecutor === undefined ? {} : { tools: this.#toolExecutor.providerTools() }),
+          ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+        });
+        const response = await this.#provider.generate(providerRequest, options.signal);
+        options.signal?.throwIfAborted();
+        validateProviderResponse(response);
+        const calls = normalizeToolCalls(
+          response.toolCalls, this.#maxToolCallsPerTurn, this.#maxToolArgumentBytes, observedToolCallIds,
+        );
+        if ((calls.length > 0) !== (response.finishReason === "tool-calls")) {
+          throw new AgentRuntimeError("PROVIDER_PROTOCOL_ERROR", "Provider finishReason and toolCalls are inconsistent.");
+        }
+        const continuation = calls.length === 0 ? undefined : normalizeContinuation(
+          response.providerContinuation, this.#provider.id,
+          Math.min(Number.MAX_SAFE_INTEGER, this.#maxContextCharacters * 4),
+        );
+        if (response.text.length > this.#maxOutputCharacters - totalOutputCharacters) {
+          throw new AgentRuntimeError("OUTPUT_LIMIT_EXCEEDED", "Provider output exceeds the configured cumulative character limit.");
+        }
+        totalOutputCharacters += response.text.length;
+        await this.#append("provider.responded", task.taskId, task.userId, {
+          outputCharacters: response.text.length, finishReason: response.finishReason, proposedToolCalls: calls.length,
+        });
+
+        if (calls.length === 0) {
+          if (response.finishReason === "tool-calls") {
+            throw new AgentRuntimeError("PROVIDER_PROTOCOL_ERROR", "Provider returned a tool-call finish reason without tool calls.");
+          }
+          messages.push(Object.freeze({ role: "assistant", content: response.text }));
+          if (measureContextCharacters(messages) > this.#maxContextCharacters) {
+            throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED", "The recovered final response exceeds the configured context limit.");
+          }
+          const completedAtMs = this.#now();
+          persist("completed", "terminal");
+          await this.#append("run.completed", task.taskId, task.userId, {
+            durationMs: Math.max(0, completedAtMs - startedAtMs), outputCharacters: totalOutputCharacters,
+          }, completedAtMs);
+          return Object.freeze({
+            sessionId: task.taskId, userId: task.userId, agentId: this.#agentId, providerId: this.#provider.id,
+            ...(response.model === undefined ? {} : { model: response.model }),
+            text: response.text, finishReason: response.finishReason, messages: publicMessages(messages),
+            providerTurns, toolExecutions: Object.freeze([...toolExecutions]), completedAtMs,
+          });
+        }
+
+        if (this.#toolExecutor === undefined) throw new ToolExecutionUnavailableError();
+        if (providerTurns >= this.#maxProviderTurns) {
+          throw new AgentRuntimeError("PROVIDER_TURN_LIMIT_EXCEEDED", "The final allowed provider turn proposed tools, so no tool was dispatched.");
+        }
+        if (calls.length > this.#maxToolCalls - totalToolCalls) {
+          throw new AgentRuntimeError("TOOL_CALL_LIMIT_EXCEEDED", "The recovered run reached its configured total tool-call limit.");
+        }
+        messages.push(Object.freeze({
+          role: "assistant", content: response.text, toolCalls: calls,
+          ...(continuation === undefined ? {} : { providerContinuation: continuation }),
+        }));
+        if (measureContextCharacters(messages) > this.#maxContextCharacters) {
+          throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED", "Provider continuation exceeds the configured context limit.");
+        }
+        totalToolCalls += calls.length;
+        nextToolCallIndex = 0;
+        pendingToolCallCount = calls.length;
+        pendingBatch = calls;
+        persist("running", "tool-pending");
+      }
+    } catch (error) {
+      const failureCode = this.#failureCode(error, options.signal);
+      let persistenceError: unknown;
+      if (persistence.status === "running") {
+        try {
+          if (currentPhase === "tool-dispatching") {
+            persist("needs-attention", "tool-dispatching", failureCode);
+          } else if (failureCode === "ABORTED") {
+            persist("interrupted", "terminal", failureCode);
+          } else {
+            persist("failed", "terminal", failureCode);
+          }
+        } catch (cause) { persistenceError = cause; }
+      }
+      let journalError: unknown;
+      if (persistence.status !== "completed") {
+        try { await this.#append("run.failed", task.taskId, task.userId, { failureCode }); }
+        catch (cause) { journalError = cause; }
+      }
+      if (persistenceError !== undefined || journalError !== undefined) {
+        const causes: unknown[] = [error];
+        if (persistenceError !== undefined) causes.push(persistenceError);
+        if (journalError !== undefined) causes.push(journalError);
+        throw new AggregateError(causes, "Task recovery failed and one or more terminal records could not be persisted.", { cause: error });
+      }
+      throw error;
     }
   }
 
@@ -254,6 +793,14 @@ export class AgentRuntime {
         nextToolCallIndex,
         pendingToolCallCount,
         ...(activeToolDispatch === undefined ? {} : { activeToolDispatch }),
+        ...(status === "completed" || status === "failed" || status === "interrupted" || status === "needs-attention"
+          ? {}
+          : {
+              recoveryLease: {
+                token: persistence.leaseToken,
+                expiresAtMs: Math.max(persistence.updatedAtMs, this.#now()) + this.#recoveryLeaseDurationMs,
+              },
+            }),
       };
       for (const [key, value] of Object.entries(extra)) checkpoint[key] = value;
       this.#checkpointPersistence(persistence, messages, status, phase, Object.freeze(checkpoint));
@@ -419,6 +966,8 @@ export class AgentRuntime {
       providerId: this.#provider.id,
     });
     const conversation = store.createConversation({ ...identity, messages, createdAtMs });
+    const leaseToken = this.#createId();
+    const leaseExpiryMs = createdAtMs + this.#recoveryLeaseDurationMs;
     const task = store.createTask({
       taskId: sessionId,
       ...identity,
@@ -433,6 +982,7 @@ export class AgentRuntime {
         toolExecutions: Object.freeze([]),
         nextToolCallIndex: 0,
         pendingToolCallCount: 0,
+        recoveryLease: { token: leaseToken, expiresAtMs: leaseExpiryMs },
       }),
       createdAtMs,
     });
@@ -442,6 +992,7 @@ export class AgentRuntime {
       conversationRevision: conversation.revision,
       taskRevision: task.revision,
       updatedAtMs: createdAtMs,
+      leaseToken,
       status: "running",
       phase: "provider-pending",
     };

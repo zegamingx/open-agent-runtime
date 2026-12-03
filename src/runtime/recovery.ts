@@ -17,6 +17,22 @@ export interface TaskRecoveryAssessment {
   readonly matchingAuditEvents: number;
 }
 
+/** A host-supplied reader whose read method verifies the complete audit chain. */
+export interface RecoveryAuditReader {
+  readAuditEvents(): readonly PersistentToolAuditEvent[];
+}
+
+/** Raised when a persisted task cannot be resumed without guessing about side effects. */
+export class TaskRecoveryError extends Error {
+  readonly assessment: TaskRecoveryAssessment;
+
+  constructor(assessment: TaskRecoveryAssessment) {
+    super("Task recovery is not safe: " + assessment.disposition + ". " + assessment.reason);
+    this.name = "TaskRecoveryError";
+    this.assessment = assessment;
+  }
+}
+
 /**
  * Classifies a persisted task without performing side effects.
  *
@@ -104,18 +120,26 @@ export function assessTaskRecovery(
     });
   }
 
-  if (matches.length === 0) {
+  const authorized = matches.filter((event) => event.status === "authorized");
+  const executed = matches.filter((event) => event.status === "executed");
+  const preDispatchStatuses = new Set([
+    "approval-required", "denied", "invalid-arguments", "unknown-tool", "aborted", "failed",
+  ]);
+  if (
+    authorized.length === 0 &&
+    executed.length === 0 &&
+    matches.every((event) => preDispatchStatuses.has(event.status))
+  ) {
     return Object.freeze({
       taskId: task.taskId,
       disposition: "safe-to-dispatch",
-      reason: "The verified audit chain contains no authorization event for this request ID; ToolExecutor did not pass its write-ahead audit boundary.",
+      reason: matches.length === 0
+        ? "The verified audit chain contains no authorization event for this request ID; ToolExecutor did not pass its write-ahead audit boundary."
+        : "The request has only pre-authorization outcomes; no write-ahead authorization exists, so retrying with the same request ID cannot duplicate a handler dispatch.",
       requestId,
-      matchingAuditEvents: 0,
+      matchingAuditEvents: matches.length,
     });
   }
-
-  const authorized = matches.filter((event) => event.status === "authorized");
-  const executed = matches.filter((event) => event.status === "executed");
   if (matches.length !== authorized.length + executed.length || authorized.length > 1 || executed.length > 1 || executed.length > authorized.length) {
     return Object.freeze({
       taskId: task.taskId,

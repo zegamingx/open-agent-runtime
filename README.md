@@ -92,7 +92,7 @@ See docs/decisions/0006-git-object-format.md.
 | M0 — Repository and architecture | Published; license remains undecided | Public SHA-256 repository; ADR-0007 selects TypeScript 7.0.2 and Node.js 26.14.0 |
 | M1 — Skill package contract | Implemented; CI matrix targets Python 3.11–3.15 | 19 unit tests and two example skill packages; all five Python versions passed PR CI run #29 |
 | M2 — Security control plane | Durable approval/audit and Linux sandbox prototype implemented; milestone open | SQLite atomic approvals, HMAC audit chain, Bubblewrap namespaces, cgroup-v2 limits, RLIMITs and bounded output; seccomp and end-to-end Linux verification remain open |
-| M3 — Single-agent runtime | Bounded provider/tool loop and durable metadata journal implemented; milestone open | Provider-neutral tool definitions and tool history, sequential ToolExecutor dispatch, host-only approval resolution, bounded turn/call/context/output budgets, SQLite lifecycle loop tests; durable conversation/task state, process recovery, live provider verification, and production sandbox proof remain open |
+| M3 — Single-agent runtime | Bounded provider/tool loop and encrypted task recovery prototype implemented; milestone open | Provider-neutral tool definitions, sequential policy-gated dispatch, bounded budgets, encrypted conversation/task checkpoints, revision-claimed recovery, audit-fenced tool redispatch, explicit provider retry, live provider verification, and production sandbox proof remain open |
 | M4–M9 | Not started | See ROADMAP.md |
 
 Milestones close only when acceptance criteria and remote CI evidence pass. No runtime behavior is implemented merely because it appears in an architecture document.

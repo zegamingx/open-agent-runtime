@@ -67,7 +67,7 @@ export class AuditIntegrityError extends Error {
   }
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const ZERO_HASH = "0".repeat(64);
 const MIN_KEY_BYTES = 32;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
@@ -96,6 +96,9 @@ const CREATE_SCHEMA_SQL = [
   "  previous_hash TEXT NOT NULL CHECK(length(previous_hash) = 64),",
   "  event_hash TEXT NOT NULL UNIQUE CHECK(length(event_hash) = 64)",
   ") STRICT;",
+  "CREATE UNIQUE INDEX IF NOT EXISTS runtime_audit_authorization_request_unique_idx",
+  "ON runtime_audit_events(json_extract(event_json, '$.requestId'))",
+  "WHERE json_extract(event_json, '$.status') = 'authorized';",
   "CREATE TABLE IF NOT EXISTS runtime_audit_head (",
   "  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),",
   "  sequence INTEGER NOT NULL CHECK(sequence >= 0),",
@@ -433,6 +436,8 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
     const eventId = randomUUID();
 
     const transaction = this.#database.transaction(() => {
+      // The partial unique index on requestId is the concurrency-safe
+      // idempotency fence for write-ahead authorization events.
       const head = this.#database.prepare(
         "SELECT sequence, event_hash, head_mac FROM runtime_audit_head WHERE singleton = 1",
       ).get() as AuditHeadRow | undefined;

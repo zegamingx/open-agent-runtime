@@ -50,6 +50,12 @@ test("permits safe recovery only before the executor write-ahead boundary", () =
   assert.equal(result.requestId, "request-1");
 });
 
+test("allows retry after a verified pre-authorization outcome", () => {
+  const result = assessTaskRecovery(task(), [audit("approval-required")], true);
+  assert.equal(result.disposition, "safe-to-dispatch");
+  assert.equal(result.matchingAuditEvents, 1);
+});
+
 test("does not infer safe dispatch from an unverified empty audit list", () => {
   const result = assessTaskRecovery(task(), [], false);
   assert.equal(result.disposition, "manual-reconciliation-required");

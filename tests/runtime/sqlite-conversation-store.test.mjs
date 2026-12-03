@@ -90,6 +90,24 @@ test("scopes recovery tasks to owner and validates task transitions",()=>{
  store.close();rmSync(dir,{recursive:true,force:true});
 });
 
+test("claims recovery tasks atomically and refuses a live competing lease", () => {
+ const dir=directory(),store=open(dir,randomBytes(32)),createdAtMs=1_800_000_000_000;
+ store.createConversation({...identity(),createdAtMs,messages:[{role:"user",content:"resume"}]});
+ const task=store.createTask({taskId:"task-claim",...identity(),phase:"provider-pending",createdAtMs,checkpoint:{schemaVersion:1}});
+ const claim=store.claimRecovery({
+  taskId:task.taskId,userId:task.userId,agentId:task.agentId,providerId:task.providerId,
+  expectedRevision:task.revision,nowMs:createdAtMs+1,expiresAtMs:createdAtMs+60_001,token:"claim-1",
+ });
+ assert.equal(claim.revision,2);
+ assert.equal(claim.checkpoint.recoveryLease.token,"claim-1");
+ assert.throws(()=>store.claimRecovery({
+  taskId:task.taskId,userId:task.userId,agentId:task.agentId,providerId:task.providerId,
+  expectedRevision:claim.revision,nowMs:createdAtMs+2,expiresAtMs:createdAtMs+60_002,token:"claim-2",
+ }),ConversationConflictError);
+ assert.equal(store.getTask(task.taskId,{userId:task.userId,agentId:task.agentId}).checkpoint.recoveryLease.token,"claim-1");
+ store.close();rmSync(dir,{recursive:true,force:true});
+});
+
 test("rejects malformed message shapes",()=>{
  const dir=directory(),store=open(dir,randomBytes(32));
  assert.throws(()=>store.createConversation({...identity(),createdAtMs:1_800_000_000_000,

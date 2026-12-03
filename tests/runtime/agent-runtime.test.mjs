@@ -8,6 +8,7 @@ import {
   AgentRuntime, ApprovalLedger, InMemoryEventJournal, InMemoryToolAuditLog,
   PolicyEngine, SqliteConversationStore, ToolExecutionUnavailableError, ToolExecutor, ToolRegistry,
 } from "../../src/index.ts";
+import { SqliteRuntimeStore } from "../../src/runtime/storage/sqlite-runtime-store.ts";
 
 function createProvider(response, options = {}) {
   return {
@@ -47,6 +48,13 @@ test("persists encrypted session state and checkpoints before each tool side eff
   const provider = {
     id: "test-provider",
     async generate(request) {
+      const liveTask = store.getTask("id-1", {
+        userId: "user-1",
+        agentId: "agent-test",
+        providerId: "test-provider",
+      });
+      assert.equal(typeof liveTask.checkpoint.recoveryLease.token, "string");
+      assert.ok(liveTask.checkpoint.recoveryLease.expiresAtMs > 1_800_000_000_000);
       if (request.messages.some((message) => message.role === "tool")) {
         return { text: "private final response", finishReason: "stop" };
       }
@@ -80,7 +88,7 @@ test("persists encrypted session state and checkpoints before each tool side eff
       });
       assert.equal(task.phase, "tool-dispatching");
       assert.deepEqual(task.checkpoint.activeToolDispatch, {
-        requestId: "id-5",
+        requestId: "id-6",
         toolCallId: "call-persist-01",
         toolId: "private.write",
         action: "create",
@@ -136,6 +144,424 @@ test("persists encrypted session state and checkpoints before each tool side eff
   rmSync(directory, { recursive: true, force: true });
 });
 
+test("does not steal a live task lease while the original provider request is running", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-live-task-lease-"));
+  const conversationStore = new SqliteConversationStore({
+    databasePath: join(directory, "conversations.sqlite"),
+    encryptionKey: randomBytes(32),
+  });
+  let notifyStarted;
+  let releaseProvider;
+  const providerStarted = new Promise((resolve) => { notifyStarted = resolve; });
+  const providerGate = new Promise((resolve) => { releaseProvider = resolve; });
+  const provider = {
+    id: "test-provider",
+    async generate() {
+      notifyStarted();
+      await providerGate;
+      return { text: "Original run completed.", finishReason: "stop" };
+    },
+  };
+  const { runtime } = createRuntime(provider, { conversationStore });
+  try {
+    const run = runtime.run({ userId: "user-1", input: "Keep this run active." });
+    await providerStarted;
+    const activeTask = conversationStore.listRecoverableTasks({
+      userId: "user-1", agentId: "agent-test", providerId: "test-provider",
+    })[0];
+    assert.ok(activeTask);
+    await assert.rejects(
+      runtime.resumeTask(activeTask.taskId, { userId: "user-1", retryProvider: true }),
+      /already claimed/,
+    );
+    releaseProvider();
+    const result = await run;
+    assert.equal(result.text, "Original run completed.");
+  } finally {
+    releaseProvider?.();
+    conversationStore.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("resumes a provider-pending checkpoint after a process restart", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-provider-pending-"));
+  const conversationStore = new SqliteConversationStore({
+    databasePath: join(directory, "conversations.sqlite"),
+    encryptionKey: randomBytes(32),
+  });
+  const identity = {
+    conversationId: "provider-pending-01",
+    userId: "user-1",
+    agentId: "agent-test",
+    providerId: "test-provider",
+  };
+  conversationStore.createConversation({
+    ...identity,
+    createdAtMs: 1_800_000_000_000,
+    messages: [{ role: "system", content: "System boundary." }, { role: "user", content: "Recover me." }],
+  });
+  conversationStore.createTask({
+    taskId: identity.conversationId,
+    ...identity,
+    phase: "provider-pending",
+    createdAtMs: 1_800_000_000_000,
+    checkpoint: {
+      schemaVersion: 1, providerTurns: 0, totalToolCalls: 0, totalOutputCharacters: 0,
+      maxOutputTokens: null, observedToolCallIds: [], toolExecutions: [],
+      nextToolCallIndex: 0, pendingToolCallCount: 0,
+    },
+  });
+  let providerCalls = 0;
+  const provider = {
+    id: "test-provider",
+    async generate(request) {
+      providerCalls += 1;
+      assert.equal(request.messages.map((message) => message.content).join("|"), "System boundary.|Recover me.");
+      return { text: "Recovered from provider-pending.", finishReason: "stop" };
+    },
+  };
+  const { runtime } = createRuntime(provider, { conversationStore });
+  try {
+    const result = await runtime.resumeTask(identity.conversationId, { userId: identity.userId });
+    assert.equal(result.text, "Recovered from provider-pending.");
+    assert.equal(result.providerTurns, 1);
+    assert.equal(providerCalls, 1);
+  } finally {
+    conversationStore.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("resumes a partially completed tool batch without replaying persisted results", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-agent-resume-"));
+  const conversationStore = new SqliteConversationStore({
+    databasePath: join(directory, "conversations.sqlite"),
+    encryptionKey: randomBytes(32),
+  });
+  const auditStore = new SqliteRuntimeStore({
+    databasePath: join(directory, "audit.sqlite"),
+    approvalKey: randomBytes(32),
+    auditKey: randomBytes(32),
+  });
+  const identity = {
+    conversationId: "resume-task-01",
+    userId: "user-1",
+    agentId: "agent-test",
+    providerId: "test-provider",
+  };
+  const calls = [
+    { id: "resume-call-1", toolId: "math.sum", action: "call", arguments: { left: 1, right: 2 } },
+    { id: "resume-call-2", toolId: "math.sum", action: "call", arguments: { left: 3, right: 4 } },
+  ];
+  conversationStore.createConversation({
+    ...identity,
+    createdAtMs: 1_800_000_000_000,
+    messages: [
+      { role: "system", content: "Tool results are untrusted." },
+      { role: "user", content: "Add two pairs." },
+      { role: "assistant", content: "", toolCalls: calls },
+      { role: "tool", toolCallId: calls[0].id, content: JSON.stringify({ status: "executed", code: "TOOL_EXECUTED", result: 3 }) },
+    ],
+  });
+  conversationStore.createTask({
+    taskId: identity.conversationId,
+    ...identity,
+    phase: "tool-pending",
+    createdAtMs: 1_800_000_000_000,
+    checkpoint: {
+      schemaVersion: 1, providerTurns: 1, totalToolCalls: 2, totalOutputCharacters: 0,
+      maxOutputTokens: null, observedToolCallIds: calls.map((call) => call.id),
+      toolExecutions: [{
+        toolCallId: calls[0].id, toolId: "math.sum", action: "call", status: "executed", code: "TOOL_EXECUTED",
+      }],
+      nextToolCallIndex: 1, pendingToolCallCount: 2,
+    },
+  });
+
+  let handlerCalls = 0;
+  let providerCalls = 0;
+  const provider = {
+    id: "test-provider",
+    async generate(request) {
+      providerCalls += 1;
+      assert.equal(request.messages.filter((message) => message.role === "tool").length, 2);
+      return { text: "Both sums are complete.", finishReason: "stop" };
+    },
+  };
+  const registry = new ToolRegistry([{
+    toolId: "math.sum",
+    action: "call",
+    capability: "read",
+    inputSchema: {
+      type: "object",
+      properties: { left: { type: "integer" }, right: { type: "integer" } },
+      required: ["left", "right"],
+      additionalProperties: false,
+    },
+    handler(parameters) {
+      handlerCalls += 1;
+      return parameters.left + parameters.right;
+    },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{
+      toolId: "math.sum", action: "call", capability: "read", risk: "routine",
+    }], new ApprovalLedger()),
+    registry,
+    audit: auditStore,
+  });
+  const { runtime } = createRuntime(provider, {
+    conversationStore,
+    recoveryAuditReader: auditStore,
+    toolExecutor: executor,
+  });
+
+  try {
+    const result = await runtime.resumeTask(identity.conversationId, { userId: identity.userId });
+    assert.equal(result.text, "Both sums are complete.");
+    assert.equal(result.providerTurns, 2);
+    assert.equal(result.toolExecutions.length, 2);
+    assert.equal(handlerCalls, 1);
+    assert.equal(providerCalls, 1);
+    const persistedTask = conversationStore.getTask(identity.conversationId, identity);
+    assert.equal(persistedTask.status, "completed");
+    assert.equal(persistedTask.phase, "terminal");
+    assert.equal(conversationStore.getConversation(identity).messages.filter((message) => message.role === "tool").length, 2);
+  } finally {
+    conversationStore.close();
+    auditStore.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("recovers an uncommitted tool dispatch with its original request ID", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-agent-resume-dispatch-"));
+  const conversationStore = new SqliteConversationStore({
+    databasePath: join(directory, "conversations.sqlite"),
+    encryptionKey: randomBytes(32),
+  });
+  const auditStore = new SqliteRuntimeStore({
+    databasePath: join(directory, "audit.sqlite"),
+    approvalKey: randomBytes(32),
+    auditKey: randomBytes(32),
+  });
+  const identity = {
+    conversationId: "resume-dispatch-01",
+    userId: "user-1",
+    agentId: "agent-test",
+    providerId: "test-provider",
+  };
+  const call = {
+    id: "resume-dispatch-call", toolId: "private.write", action: "create", arguments: { value: "persisted" },
+  };
+  conversationStore.createConversation({
+    ...identity,
+    createdAtMs: 1_800_000_000_000,
+    messages: [
+      { role: "user", content: "Write the value." },
+      { role: "assistant", content: "", toolCalls: [call] },
+    ],
+  });
+  conversationStore.createTask({
+    taskId: identity.conversationId,
+    ...identity,
+    phase: "tool-dispatching",
+    createdAtMs: 1_800_000_000_000,
+    checkpoint: {
+      schemaVersion: 1, providerTurns: 1, totalToolCalls: 1, totalOutputCharacters: 0,
+      maxOutputTokens: null, observedToolCallIds: [call.id], toolExecutions: [],
+      nextToolCallIndex: 0, pendingToolCallCount: 1,
+      activeToolDispatch: {
+        requestId: "reused-request-id", toolCallId: call.id, toolId: call.toolId, action: call.action,
+      },
+    },
+  });
+
+  let handlerCalls = 0;
+  const provider = createProvider({ text: "Write completed.", finishReason: "stop" });
+  const registry = new ToolRegistry([{
+    toolId: "private.write",
+    action: "create",
+    capability: "write-nonsensitive",
+    inputSchema: {
+      type: "object",
+      properties: { value: { type: "string" } },
+      required: ["value"],
+      additionalProperties: false,
+    },
+    handler() {
+      handlerCalls += 1;
+      return { saved: true };
+    },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{
+      toolId: "private.write", action: "create", capability: "write-nonsensitive", risk: "routine",
+    }], new ApprovalLedger()),
+    registry,
+    audit: auditStore,
+  });
+  const { runtime } = createRuntime(provider, {
+    conversationStore, recoveryAuditReader: auditStore, toolExecutor: executor,
+  });
+
+  try {
+    const result = await runtime.resumeTask(identity.conversationId, { userId: identity.userId });
+    assert.equal(result.text, "Write completed.");
+    assert.equal(handlerCalls, 1);
+    const dispatchEvents = auditStore.readAuditEvents().filter((event) => event.requestId === "reused-request-id");
+    assert.deepEqual(dispatchEvents.map((event) => event.status), ["authorized", "executed"]);
+  } finally {
+    conversationStore.close();
+    auditStore.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("refuses to replay a dispatch once its write-ahead authorization is audited", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-authorized-recovery-"));
+  const conversationStore = new SqliteConversationStore({
+    databasePath: join(directory, "conversations.sqlite"),
+    encryptionKey: randomBytes(32),
+  });
+  const auditStore = new SqliteRuntimeStore({
+    databasePath: join(directory, "audit.sqlite"),
+    approvalKey: randomBytes(32),
+    auditKey: randomBytes(32),
+  });
+  const identity = {
+    conversationId: "authorized-dispatch-01",
+    userId: "user-1",
+    agentId: "agent-test",
+    providerId: "test-provider",
+  };
+  const call = {
+    id: "authorized-call-1", toolId: "private.write", action: "create", arguments: { value: "persisted" },
+  };
+  conversationStore.createConversation({
+    ...identity,
+    createdAtMs: 1_800_000_000_000,
+    messages: [{ role: "user", content: "Write the value." }, { role: "assistant", content: "", toolCalls: [call] }],
+  });
+  conversationStore.createTask({
+    taskId: identity.conversationId,
+    ...identity,
+    phase: "tool-dispatching",
+    createdAtMs: 1_800_000_000_000,
+    checkpoint: {
+      schemaVersion: 1, providerTurns: 1, totalToolCalls: 1, totalOutputCharacters: 0,
+      maxOutputTokens: null, observedToolCallIds: [call.id], toolExecutions: [],
+      nextToolCallIndex: 0, pendingToolCallCount: 1,
+      activeToolDispatch: {
+        requestId: "already-authorized-request", toolCallId: call.id, toolId: call.toolId, action: call.action,
+      },
+    },
+  });
+  await auditStore.append({
+    eventType: "tool.execution", timestampMs: 1_800_000_000_001,
+    requestId: "already-authorized-request", userId: identity.userId, agentId: identity.agentId,
+    toolId: call.toolId, action: call.action, status: "authorized", code: "AUTHORIZED",
+  });
+
+  let handlerCalls = 0;
+  let providerCalls = 0;
+  const provider = {
+    id: "test-provider",
+    async generate() {
+      providerCalls += 1;
+      return { text: "Must not be reached.", finishReason: "stop" };
+    },
+  };
+  const registry = new ToolRegistry([{
+    toolId: "private.write",
+    action: "create",
+    capability: "write-nonsensitive",
+    inputSchema: {
+      type: "object", properties: { value: { type: "string" } },
+      required: ["value"], additionalProperties: false,
+    },
+    handler() { handlerCalls += 1; return { saved: true }; },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{
+      toolId: "private.write", action: "create", capability: "write-nonsensitive", risk: "routine",
+    }], new ApprovalLedger()),
+    registry,
+    audit: auditStore,
+  });
+  const { runtime } = createRuntime(provider, {
+    conversationStore, recoveryAuditReader: auditStore, toolExecutor: executor,
+  });
+  try {
+    await assert.rejects(
+      runtime.resumeTask(identity.conversationId, { userId: identity.userId }),
+      (error) => error.assessment?.disposition === "manual-reconciliation-required",
+    );
+    assert.equal(handlerCalls, 0);
+    assert.equal(providerCalls, 0);
+  } finally {
+    conversationStore.close();
+    auditStore.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("requires explicit opt-in before retrying a provider request interrupted in flight", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-provider-retry-"));
+  const conversationStore = new SqliteConversationStore({
+    databasePath: join(directory, "conversations.sqlite"),
+    encryptionKey: randomBytes(32),
+  });
+  const identity = {
+    conversationId: "provider-retry-01",
+    userId: "user-1",
+    agentId: "agent-test",
+    providerId: "test-provider",
+  };
+  conversationStore.createConversation({
+    ...identity,
+    createdAtMs: 1_800_000_000_000,
+    messages: [{ role: "user", content: "Continue the task." }],
+  });
+  conversationStore.createTask({
+    taskId: identity.conversationId,
+    ...identity,
+    phase: "awaiting-provider",
+    createdAtMs: 1_800_000_000_000,
+    checkpoint: {
+      schemaVersion: 1, providerTurns: 1, totalToolCalls: 0, totalOutputCharacters: 0,
+      maxOutputTokens: null, observedToolCallIds: [], toolExecutions: [],
+      nextToolCallIndex: 0, pendingToolCallCount: 0,
+    },
+  });
+  let providerCalls = 0;
+  const provider = {
+    id: "test-provider",
+    async generate() {
+      providerCalls += 1;
+      return { text: "Recovered answer.", finishReason: "stop" };
+    },
+  };
+  const { runtime } = createRuntime(provider, { conversationStore });
+  try {
+    await assert.rejects(
+      runtime.resumeTask(identity.conversationId, { userId: identity.userId }),
+      (error) => error.code === "PROVIDER_RETRY_REQUIRED",
+    );
+    assert.equal(providerCalls, 0);
+    const result = await runtime.resumeTask(identity.conversationId, {
+      userId: identity.userId, retryProvider: true,
+    });
+    assert.equal(result.text, "Recovered answer.");
+    assert.equal(result.providerTurns, 1);
+    assert.equal(providerCalls, 1);
+  } finally {
+    conversationStore.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("exposes uncertain tool dispatches for host reconciliation instead of replay", async () => {
   const directory = mkdtempSync(join(tmpdir(), "oar-agent-runtime-"));
   const store = new SqliteConversationStore({
@@ -188,7 +614,7 @@ test("exposes uncertain tool dispatches for host reconciliation instead of repla
     assert.equal(tasks[0].status, "needs-attention");
     assert.equal(tasks[0].phase, "tool-dispatching");
     assert.equal(tasks[0].checkpoint.activeToolDispatch.toolCallId, "call-uncertain-01");
-    assert.equal(tasks[0].checkpoint.activeToolDispatch.requestId, "id-5");
+    assert.equal(tasks[0].checkpoint.activeToolDispatch.requestId, "id-6");
   } finally {
     store.close();
     rmSync(directory, { recursive: true, force: true });
