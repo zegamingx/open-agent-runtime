@@ -132,3 +132,20 @@ test("returns immutable message and result containers", async () => {
   assert.equal(Object.isFrozen(result.messages), true);
   assert.equal(Object.isFrozen(result.messages[0]), true);
 });
+
+
+test("preserves content-filter and incomplete provider finish reasons", async () => {
+  const { runtime: filteredRuntime } = createRuntime(createProvider({
+    text: "Filtered prefix",
+    finishReason: "content-filter",
+  }));
+  const filtered = await filteredRuntime.run({ userId: "user-1", input: "filtered request" });
+  assert.equal(filtered.finishReason, "content-filter");
+
+  const { runtime: incompleteRuntime } = createRuntime(createProvider({
+    text: "Partial output",
+    finishReason: "incomplete",
+  }));
+  const incomplete = await incompleteRuntime.run({ userId: "user-1", input: "incomplete request" });
+  assert.equal(incomplete.finishReason, "incomplete");
+});

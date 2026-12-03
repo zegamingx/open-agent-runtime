@@ -18,7 +18,7 @@ The initial compatibility format is the public Agent Skills directory convention
 
 Own the execution loop and session lifecycle. Track task state, budgets, cancellation, deadlines, and checkpoints. Normalize model requests and responses through provider interfaces. Convert model-proposed tool calls into policy-gated execution requests. Persist an append-only event history sufficient for inspection and recovery.
 
-Current implementation: a provider-neutral single-turn AgentRuntime validates input and provider responses, applies input/output budgets, propagates cancellation, and appends metadata-only events to an in-memory journal. Tool-call proposals are rejected until a verified executor and sandbox are available. No live network provider or durable session store is implemented.
+Current implementation: a provider-neutral single-turn AgentRuntime validates input and provider responses, applies input/output budgets, propagates cancellation, and appends metadata-only events to an in-memory journal. An optional OpenAI Responses adapter lives in src/providers/openai/ and uses Node's standard Fetch API. Tool-call proposals are rejected until a verified executor and sandbox are available. The adapter has mocked-fetch tests but has not been tested with a live API credential. No durable session store is implemented.
 
 A model response is not proof that an action succeeded. Tool results and state transitions are authoritative.
 
@@ -48,7 +48,7 @@ Evolution may generate candidate skill deltas, but candidates run in isolation. 
 
 ### 2.8 Providers and adapters
 
-Providers normalize model APIs and expose declared capabilities. Adapters integrate MCP, Muse, CLI tools, local inference servers, and edge devices. An adapter must not create a privileged side channel. All tool execution passes through the security engine and audit pipeline.
+Providers normalize model APIs and expose declared capabilities. The optional OpenAI Responses adapter is the first reference provider. Additional providers and adapters integrate MCP, Muse, CLI tools, local inference servers, and edge devices. An adapter must not create a privileged side channel. All tool execution passes through the security engine and audit pipeline.
 
 ## 3. Request lifecycle
 

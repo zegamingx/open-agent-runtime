@@ -51,9 +51,9 @@ Exit criteria: unauthorized actions are blocked; sensitive actions require param
 - Execute only through supported constrained adapters.
 - Support cancellation, bounded retries, and append-only event history.
 
-Current state: a single-turn runtime prototype is implemented with a provider-neutral request/response contract, host-bound agent identity, input/output budgets, cancellation propagation, provider response validation, and a metadata-only in-memory event journal. It rejects model-proposed tool calls because the verified executor and sandbox are not ready. No live provider adapter or durable session store is implemented. Ten runtime tests pass locally.
+Current state: a single-turn runtime prototype and an optional OpenAI Responses API adapter are implemented. The adapter uses Node's standard Fetch API (no provider SDK dependency), injects credentials from trusted host code, defaults storeResponses to false, requires HTTPS for remote endpoints, rejects redirects and credential-bearing URLs, applies request timeouts, and parses refusal, text, function-call, truncation, and content-filter results. Function calls are returned only as proposals and are still rejected by AgentRuntime. The runtime has an in-memory metadata-only journal; no live provider call, durable session store, tool executor, or OS sandbox is implemented. Local validation currently passes eleven runtime tests, ten mocked provider tests, thirty-six total Node tests, nineteen Python tests, and two example skill packages.
 
-Exit criteria: an end-to-end sample task runs with a real provider adapter; all side effects are policy-gated, sandboxed where required, and auditable.
+Exit criteria: a maintainer-credentialed integration run verifies the provider adapter; a durable session/event store and bounded multi-turn lifecycle are implemented; every side effect is policy-gated, sandboxed where required, and auditable.
 
 ## M4 — MCP and provider interoperability
 

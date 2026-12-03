@@ -1,6 +1,10 @@
-/** Provider-neutral model contract. Provider SDK types must stay inside adapters. */
-
 export type MessageRole = "system" | "user" | "assistant";
+export type ProviderFinishReason =
+  | "stop"
+  | "length"
+  | "content-filter"
+  | "incomplete"
+  | "tool-calls";
 
 export interface ProviderMessage {
   readonly role: MessageRole;
@@ -22,7 +26,7 @@ export interface ProposedToolCall {
 
 export interface ProviderResponse {
   readonly text: string;
-  readonly finishReason: "stop" | "length" | "tool-calls";
+  readonly finishReason: ProviderFinishReason;
   readonly toolCalls?: readonly ProposedToolCall[];
   readonly providerRequestId?: string;
   readonly model?: string;

@@ -1,4 +1,7 @@
-import type { ProviderMessage } from "../providers/provider.ts";
+import type {
+  ProviderFinishReason,
+  ProviderMessage,
+} from "../providers/provider.ts";
 
 export interface AgentRunRequest {
   readonly userId: string;
@@ -15,7 +18,7 @@ export interface AgentRunResult {
   readonly providerId: string;
   readonly model?: string;
   readonly text: string;
-  readonly finishReason: "stop" | "length";
+  readonly finishReason: Exclude<ProviderFinishReason, "tool-calls">;
   readonly messages: readonly ProviderMessage[];
   readonly completedAtMs: number;
 }

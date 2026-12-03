@@ -30,8 +30,14 @@ export {
 export type {
   ModelProvider,
   MessageRole,
+  ProviderFinishReason,
   ProviderMessage,
   ProviderRequest,
   ProviderResponse,
   ProposedToolCall,
 } from "./providers/provider.ts";
+export {
+  OpenAIResponsesProvider,
+  OpenAIResponsesProviderError,
+  type OpenAIResponsesProviderOptions,
+} from "./providers/openai/responses-provider.ts";

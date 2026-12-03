@@ -49,7 +49,8 @@ function validateProviderResponse(response: ProviderResponse): void {
   if (response === null || typeof response !== "object" || typeof response.text !== "string") {
     throw new AgentRuntimeError("PROVIDER_PROTOCOL_ERROR", "Provider returned an invalid response shape.");
   }
-  if (!(["stop", "length", "tool-calls"] as const).includes(response.finishReason)) {
+  const finishReasons = ["stop", "length", "content-filter", "incomplete", "tool-calls"] as const;
+  if (!finishReasons.includes(response.finishReason)) {
     throw new AgentRuntimeError("PROVIDER_PROTOCOL_ERROR", "Provider returned an unsupported finish reason.");
   }
   if (response.toolCalls !== undefined && !Array.isArray(response.toolCalls)) {
