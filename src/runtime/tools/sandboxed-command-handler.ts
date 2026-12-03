@@ -33,13 +33,19 @@ export const SANDBOXED_COMMAND_INPUT_SCHEMA = Object.freeze({
   additionalProperties: false,
 } as const);
 
+function isJsonRecord(
+  value: JsonValue,
+): value is { readonly [key: string]: JsonValue } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function readArguments(parameters: JsonValue): readonly string[] {
-  if (
-    typeof parameters !== "object" ||
-    parameters === null ||
-    Array.isArray(parameters)
-  ) {
+  if (!isJsonRecord(parameters)) {
     throw new TypeError("Sandboxed command parameters must be an object");
+  }
+  const keys = Object.keys(parameters);
+  if (keys.length !== 1 || keys[0] !== "arguments") {
+    throw new TypeError("Sandboxed command parameters contain unexpected properties");
   }
   const rawArguments = parameters["arguments"];
   if (!Array.isArray(rawArguments) || rawArguments.length > 128) {
