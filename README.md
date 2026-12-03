@@ -52,7 +52,7 @@ Run the skill tooling:
 - Node.js 26.14.0 LTS is the supported runtime baseline.
 - TypeScript 7.0.2 is the strict type-checking toolchain.
 - Runtime source uses ESM and Node's stable TypeScript type stripping. Keep source syntax erasable and run static type checking separately.
-- Python is used for repository tooling and portable skill scripts.
+- Python 3.11–3.15 is used for repository tooling and portable skill scripts; CI tests every actively maintained stable minor line in that range. Python 3.16 remains prerelease and is not part of the stable matrix.
 - Provider and MCP SDKs belong behind adapters, not in core contracts.
 
 See docs/decisions/0007-typescript-runtime.md for the language decision and trade-offs.
@@ -65,7 +65,7 @@ Install the exact-pinned TypeScript compiler dependency with npm, then run:
     npm run typecheck
     npm test
 
-The runtime requires Node.js 26.14.0 or newer within the 26.x LTS line. Type stripping does not perform static type checking.
+The runtime requires Node.js 26.14.0 or newer within the 26.x LTS line. Type stripping does not perform static type checking. Python tooling targets stable CPython 3.11–3.15; Python 3.10 reached end of life in October 2026, and Python 3.16 is not used as a stable CI target.
 
 ## Runtime and security prototypes
 
@@ -86,7 +86,7 @@ See docs/decisions/0006-git-object-format.md.
 | Milestone | State | Evidence |
 |---|---|---|
 | M0 — Repository and architecture | Published; license remains undecided | Public SHA-256 repository; ADR-0007 selects TypeScript 7.0.2 and Node.js 26.14.0 |
-| M1 — Skill package contract | Implemented; CI passed | Python 3.11–3.14 matrix, 19 unit tests, and two example skill packages |
+| M1 — Skill package contract | Implemented; CI matrix targets Python 3.11–3.15 | 19 unit tests and two example skill packages; the 3.15 job is pending this change's CI run |
 | M2 — Security control plane | Durable approval/audit and Linux sandbox prototype implemented; milestone open | SQLite atomic approvals, HMAC audit chain, Bubblewrap namespaces, cgroup-v2 limits, RLIMITs and bounded output; seccomp and end-to-end Linux verification remain open |
 | M3 — Single-agent runtime | Single-turn runtime and first optional provider adapter implemented; milestone open | Provider contract, OpenAI Responses adapter with mocked-fetch tests, cancellation, budgets, metadata journal, and fail-closed tool-call handling |
 | M4–M9 | Not started | See ROADMAP.md |
