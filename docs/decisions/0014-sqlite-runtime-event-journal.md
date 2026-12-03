@@ -15,8 +15,9 @@ The existing SqliteRuntimeStore has its own schema version and owns approval-con
 - Use a dedicated SQLite database file, separate from SqliteRuntimeStore, because the stores own independent schema migrations.
 - Authenticate the append-only event chain with a dedicated, stable 256-bit key supplied by a host keystore or external secret manager. Do not store the key beside the database or reuse approval/audit keys.
 - Persist only the five currently defined lifecycle event types and their fixed metadata fields. Reject unknown event types, extra metadata keys, free-form content, unsupported failure codes, and invalid transitions.
-- Enforce a single-turn session state machine and immutable user, agent, and provider identity inside an immediate SQLite transaction.
-- Use HMAC-SHA-256 with domain-separated event and head values, immutable event triggers, private database permissions, and full chain verification on open, before every append (inside its write transaction), and inside the same read snapshot as each read query.
+- Enforce a single-turn session state machine and immutable user, agent, and provider identity inside an immediate SQLite transaction. User IDs preserve the runtime's non-blank Unicode/whitespace contract; NUL is rejected consistently.
+- Use HMAC-SHA-256 with domain-separated event and head values, verified append-only triggers, exact insert/update row-count checks, private database permissions, and full chain verification on open, before every append (inside its write transaction), and inside the same read snapshot as each read query.
+- Classify journal write failures with JOURNAL_FAILURE. Preserve both the original run failure and terminal journal failure if both occur.
 - Keep InMemoryEventJournal as the zero-dependency option for ephemeral tests and applications.
 - Do not persist prompts, assistant responses, conversation transcripts, tool arguments, secrets, or approval tokens. This journal is not a conversation-restoration mechanism.
 
