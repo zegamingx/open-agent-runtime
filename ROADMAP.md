@@ -8,10 +8,11 @@ Roadmap items are goals, not claims of implemented functionality. Each milestone
 - Record initial architecture decisions.
 - Create and publish the standalone GitHub repository.
 - Select repository license and runtime language through explicit decisions.
+- Preserve the repository's selected SHA-256 Git object format in all local development clones and CI.
 
-**Current state:** local Git bootstrap and architecture records exist. Remote repository creation, license selection, and runtime-language evaluation remain open.
+**Current state:** the public GitHub repository exists at https://github.com/zegamingx/open-agent-runtime and its remote commit/tree identifiers confirm the SHA-256 object format. Architecture records are published. License selection and runtime-language evaluation remain open.
 
-**Exit criteria:** remote repository exists with the reviewed bootstrap; documents are reviewed; license and language decisions are recorded; no production-readiness claims remain.
+**Exit criteria:** remote repository exists with the reviewed bootstrap; documents are reviewed; license and language decisions are recorded; developer clone instructions are verified; no production-readiness claims remain.
 
 ## M1 — Skill package contract
 
@@ -21,7 +22,7 @@ Roadmap items are goals, not claims of implemented functionality. Each milestone
 - Add positive and negative activation/package test fixtures.
 - Produce deterministic validation output suitable for CI.
 
-**Current state:** initial Python validator and ten unit tests are implemented; the two example packages pass locally. This does not yet close M1.
+**Current state:** initial Python validator and fourteen unit tests are implemented; the two example packages pass locally. A GitHub Actions CI workflow now runs the tests and package validator on Python 3.11–3.14. M1 remains open until the remote workflow passes and the contract receives review.
 
 **Exit criteria:** conformance tests pass in CI; invalid packages fail closed; sample skills load progressively; validator behavior is reviewed against the upstream specification.
 
