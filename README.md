@@ -86,9 +86,9 @@ See docs/decisions/0006-git-object-format.md.
 | Milestone | State | Evidence |
 |---|---|---|
 | M0 — Repository and architecture | Published; license remains undecided | Public SHA-256 repository; ADR-0007 selects TypeScript 7.0.2 and Node.js 26.14.0 |
-| M1 — Skill package contract | Implemented; CI matrix targets Python 3.11–3.15 | 19 unit tests and two example skill packages; the 3.15 job is pending this change's CI run |
+| M1 — Skill package contract | Implemented; CI matrix targets Python 3.11–3.15 | 19 unit tests and two example skill packages; all five Python versions passed PR CI run #29 |
 | M2 — Security control plane | Durable approval/audit and Linux sandbox prototype implemented; milestone open | SQLite atomic approvals, HMAC audit chain, Bubblewrap namespaces, cgroup-v2 limits, RLIMITs and bounded output; seccomp and end-to-end Linux verification remain open |
-| M3 — Single-agent runtime | Single-turn runtime and durable metadata journal implemented; milestone open | Provider contract, OpenAI Responses adapter with mocked-fetch tests, cancellation, budgets, in-memory and SQLite event journals, and fail-closed tool-call handling; durable conversation state, multi-turn lifecycle, and runtime-to-executor integration remain open |
+| M3 — Single-agent runtime | Single-turn runtime and durable metadata journal implemented; milestone open | Provider contract, OpenAI Responses adapter with mocked-fetch tests, cancellation, budgets, SQLite journal integrity/lifecycle tests and AgentRuntime integration; durable conversation state, multi-turn lifecycle, live provider verification, and runtime-to-executor integration remain open |
 | M4–M9 | Not started | See ROADMAP.md |
 
 Milestones close only when acceptance criteria and remote CI evidence pass. No runtime behavior is implemented merely because it appears in an architecture document.
