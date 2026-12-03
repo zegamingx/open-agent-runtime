@@ -2,7 +2,7 @@
 
 **A provider-neutral foundation for portable AI skills, controlled tool execution, and auditable agent orchestration.**
 
-> **Project status:** M0 architecture bootstrap with the first M1 skill-package validator implemented. The agent runtime is not implemented and this project is not production-ready.
+> **Project status:** Architecture bootstrap is published on GitHub. The M1 skill-package validator is implemented and a CI workflow is now configured. The agent runtime is not implemented and this project is not production-ready.
 
 Open Agent Runtime (OAR) is an independent open-source project direction for building AI agents without binding skills, execution policy, memory, or orchestration to one model vendor.
 
@@ -65,15 +65,23 @@ python tools/validate_skills.py examples/skills
 
 The validator uses PyYAML only as a development-tooling dependency. Runtime language selection remains deferred under [ADR-0004](docs/decisions/0004-runtime-language-selection.md).
 
+## Git object format
+
+The GitHub repository was created with **SHA-256** as its native Git object format. The remote's commit and tree identifiers are 64 hexadecimal characters. This format is fixed for the lifetime of the repository; do not recreate the local repository with the default SHA-1 format or force-push a differently formatted history.
+
+Use `git clone https://github.com/zegamingx/open-agent-runtime.git` to create a local working copy. A clone inherits the remote object format. Use Git 2.30 or newer and Git tooling that supports SHA-256 repositories. The GitHub SHA-256 repository option is documented as a preview, so compatibility of every external Git client and integration must be verified before adopting it.
+
+See [ADR-0006](docs/decisions/0006-git-object-format.md).
+
 ## Development status
 
 | Milestone | State | Evidence |
 |---|---|---|
-| M0 — Architecture bootstrap | Local bootstrap present | Architecture, scope, security policy, roadmap, and ADRs |
-| M1 — Skill package contract | Initial validator implemented; milestone not yet closed | 10 local unit tests and 2 example skill packages |
+| M0 — Architecture bootstrap | Published; license and runtime-language decisions remain open | Public GitHub repository using SHA-256; architecture, scope, security policy, roadmap, and ADRs |
+| M1 — Skill package contract | Initial validator implemented; milestone not yet closed | 14 local unit tests, 2 example skill packages, and a GitHub Actions CI workflow |
 | M2–M9 | Not started | See [ROADMAP.md](ROADMAP.md) |
 
-No runtime behavior should be considered implemented merely because it appears in architecture documents. M1 is not complete until the CI workflow has run successfully on the remote repository and the contract receives review.
+No runtime behavior should be considered implemented merely because it appears in architecture documents. M1 is not complete until the remote CI workflow passes and the contract receives review.
 
 ## Primary references
 
@@ -81,6 +89,7 @@ No runtime behavior should be considered implemented merely because it appears i
 - [Agent Skills reference repository](https://github.com/agentskills/agentskills)
 - [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/top-10-for-agentic-applications-2026/)
 - [Model Context Protocol specification](https://modelcontextprotocol.io/specification/2026-07-28)
+- [GitHub REST API: repository hash algorithm](https://docs.github.com/en/rest/repos/repos#get-the-hash-algorithm-for-a-repository)
 
 ## License
 
