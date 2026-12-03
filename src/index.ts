@@ -18,6 +18,7 @@ export {
 } from "./runtime/agent-runtime.ts";
 export {
   AgentRuntimeError,
+  RuntimeJournalError,
   ToolExecutionUnavailableError,
   type AgentRunRequest,
   type AgentRunResult,
