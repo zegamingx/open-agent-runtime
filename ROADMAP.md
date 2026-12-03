@@ -24,7 +24,7 @@ Exit criteria: remote repository and documents are reviewed; license decision is
 - Detect case-insensitive collisions throughout the package.
 - Add positive and negative package fixtures and deterministic CI output.
 
-Current state: Python validator and nineteen unit tests pass in remote CI. Two example skill packages pass. Optional license, compatibility, metadata, and allowed-tools fields receive type checks. Additional resource directories are allowed. M1 CI passed on Python 3.11, 3.12, 3.13, and 3.14.
+Current state: Python validator and nineteen unit tests pass in remote CI. Two example skill packages pass. Optional license, compatibility, metadata, and allowed-tools fields receive type checks. Additional resource directories are allowed. Historical M1 CI passed on Python 3.11, 3.12, 3.13, and 3.14; the CI matrix is extended to stable Python 3.15 in this change and its new job is pending CI.
 
 Exit criteria: conformance tests pass in CI; invalid packages fail closed; examples validate; behavior is reviewed against the upstream specification.
 
