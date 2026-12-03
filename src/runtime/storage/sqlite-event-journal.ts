@@ -137,7 +137,11 @@ const CREATE_SCHEMA_SQL = [
   "BEGIN SELECT RAISE(ABORT, 'runtime journal events are append-only'); END;",
 ].join("\n");
 
-function requireNonEmpty(value: string, label: string, maxLength = MAX_ID_LENGTH): string {
+function requireNonEmpty(
+  value: unknown,
+  label: string,
+  maxLength = MAX_ID_LENGTH,
+): string {
   if (
     typeof value !== "string" ||
     value.trim().length === 0 ||
@@ -337,7 +341,7 @@ function normalizeEvent(event: Omit<RuntimeEvent, "sequence">): Omit<RuntimeEven
     occurredAtMs: requireTimestamp(values["occurredAtMs"] as number, "occurredAtMs"),
     type,
     sessionId: requireNonEmpty(values["sessionId"], "sessionId"),
-    userId: requireNonEmpty(values["userId"], "userId"),
+    userId: requireNonEmpty(values["userId"], "userId", Number.MAX_SAFE_INTEGER),
     agentId: requireNonEmpty(values["agentId"], "agentId"),
     providerId: requireNonEmpty(values["providerId"], "providerId"),
     data: normalizeEventData(type, values["data"]),
@@ -571,7 +575,7 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
 
   listSessions(userId: string, limit = 50): readonly RuntimeSessionSummary[] {
     this.#assertOpen();
-    requireNonEmpty(userId, "userId");
+    requireNonEmpty(userId, "userId", Number.MAX_SAFE_INTEGER);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw new RangeError("limit must be between 1 and 100");
     }
