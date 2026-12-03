@@ -4,7 +4,7 @@ import type {
   ProviderRequest,
   ProviderResponse,
 } from "../providers/provider.ts";
-import { AgentRuntimeError, ToolExecutionUnavailableError } from "./contracts.ts";
+import { AgentRuntimeError, RuntimeJournalError, ToolExecutionUnavailableError } from "./contracts.ts";
 import type { AgentRunRequest, AgentRunResult } from "./contracts.ts";
 import type { RuntimeEventJournal } from "./event-journal.ts";
 
@@ -22,7 +22,11 @@ const DEFAULT_MAX_INPUT_CHARACTERS = 32_000;
 const DEFAULT_MAX_OUTPUT_CHARACTERS = 64_000;
 
 function validateRequest(request: AgentRunRequest, maxInputCharacters: number): void {
-  if (typeof request.userId !== "string" || request.userId.trim().length === 0) {
+  if (
+    typeof request.userId !== "string" ||
+    request.userId.trim().length === 0 ||
+    request.userId.includes("\\u0000")
+  ) {
     throw new AgentRuntimeError("INVALID_REQUEST", "userId must be a non-empty string.");
   }
   if (typeof request.input !== "string" || request.input.trim().length === 0) {
@@ -157,9 +161,17 @@ export class AgentRuntime {
       });
     } catch (error) {
       const failureCode = this.#failureCode(error, request.signal);
-      await this.#append("run.failed", sessionId, request.userId, {
-        failureCode,
-      });
+      try {
+        await this.#append("run.failed", sessionId, request.userId, {
+          failureCode,
+        });
+      } catch (journalError) {
+        throw new AggregateError(
+          [error, journalError],
+          "The run failed and its terminal journal event could not be persisted.",
+          { cause: error },
+        );
+      }
       throw error;
     }
   }
@@ -179,15 +191,19 @@ export class AgentRuntime {
     data: Readonly<Record<string, string | number | boolean>>,
     occurredAtMs: number = this.#now(),
   ): Promise<void> {
-    await this.#journal.append({
-      eventId: this.#createId(),
-      occurredAtMs,
-      type,
-      sessionId,
-      userId,
-      agentId: this.#agentId,
-      providerId: this.#provider.id,
-      data,
-    });
+    try {
+      await this.#journal.append({
+        eventId: this.#createId(),
+        occurredAtMs,
+        type,
+        sessionId,
+        userId,
+        agentId: this.#agentId,
+        providerId: this.#provider.id,
+        data,
+      });
+    } catch (error) {
+      throw new RuntimeJournalError(error);
+    }
   }
 }
