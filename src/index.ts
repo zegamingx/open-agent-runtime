@@ -186,3 +186,21 @@ export {
   type TaskGraphJournal,
   type SqliteTaskGraphJournalOptions,
 } from "./core/orchestrator/task-graph-journal.ts";
+
+
+export {
+  MemoryIntegrityError,
+  MemoryVersionConflictError,
+  SqliteScopedMemoryStore,
+  type MemoryAdmission,
+  type MemoryCorrection,
+  type MemoryDeletion,
+  type MemoryRecord,
+  type MemoryScope,
+  type MemoryScopeFilter,
+  type MemorySearchOptions,
+  type MemorySourceKind,
+  type MemoryTrustLabel,
+  type ScoredMemoryRecord,
+  type SqliteScopedMemoryStoreOptions,
+} from "./core/memory/sqlite-scoped-memory-store.ts";

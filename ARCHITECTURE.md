@@ -38,7 +38,7 @@ Route simple tasks through a low-latency single-pass path. Use planning, decompo
 
 ### 2.6 Memory engine
 
-Store scoped, attributable records. Separate user, agent, session, and project scopes. Attach source provenance, timestamps, confidence, trust level, and retention policy. Apply admission controls. Support correction, expiry, deletion, and poisoning investigation. Memory is context, not authority.
+SqliteScopedMemoryStore provides owner-, agent-, session-, and project-scoped encrypted memory. Content and tags use AES-256-GCM with metadata-bound authentication; a separate external HMAC key authenticates append-only admission, correction, expiry, and deletion history. Retrieval requires explicit scope filters and uses deterministic lexical ranking with provenance, trust, confidence, and version data. Memory is untrusted reference data and cannot grant permissions or change policy. Semantic/entity fusion and benchmark-led poisoning evaluation remain open.
 
 ### 2.7 Evaluation and evolution engines
 

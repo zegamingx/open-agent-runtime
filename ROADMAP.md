@@ -88,6 +88,8 @@ Exit criteria: parallel tasks cannot overwrite shared state silently; partial fa
 - Start with deterministic lexical retrieval; add semantic and entity fusion only after measurement.
 - Add memory poisoning and cross-scope leakage tests.
 
+Current implementation: SqliteScopedMemoryStore persists user-, agent-, session-, and project-scoped records with exact owner/agent/scope filters. Memory content and tags are encrypted with AES-256-GCM and metadata is authenticated as associated data; encryption and audit keys are distinct external host keys and are never stored in the database. A separate append-only HMAC audit chain records admission, correction, deletion, and expiry, and authenticates the live record set to detect row insertion/removal or audit/index tampering. Admission requires an explicit host actor and provenance; low-confidence model-inferred candidates fail a configurable threshold. Retrieval excludes expired records and applies deterministic lexical ranking, returning provenance/trust/confidence/version metadata. Correction is optimistic-versioned and cannot resurrect expired records; deletion is owner/agent-bound; expiry purge is audited. Tests cover encryption at rest, restart, cross-owner/agent/scope isolation, ranking, expiry, correction/deletion, weak inferred candidates, and database tampering. Semantic/entity retrieval and explicit anti-poisoning evaluation datasets remain future work until a measured retrieval benchmark exists.
+
 Exit criteria: retrieval is measurable, provenance is preserved, and memory cannot grant authority.
 
 ## M7 — Selective reasoning
