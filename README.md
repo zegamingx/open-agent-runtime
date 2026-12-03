@@ -6,8 +6,6 @@
 
 Open Agent Runtime (OAR) is an independent open-source project direction for building AI agents without binding skills, execution policy, memory, or orchestration to one model vendor.
 
-> **Project boundary:** OAR is separate from ArgusA. ArgusA development is paused. Do not copy ArgusA code, dependencies, build configuration, release workflow, roadmap, or project tasks into OAR unless the maintainer explicitly changes this boundary.
-
 The project takes the uploaded *Arsitektur Skill Agen Muse AI* blueprint as its initial product direction. It deliberately separates durable architectural ideas from vendor-specific claims and experimental research components.
 
 ## Project goals
