@@ -461,18 +461,25 @@ export class SqliteConversationStore {
         throw new ConversationConflictError("Terminal tasks cannot be claimed for recovery");
       }
 
-      const existingLease = task.checkpoint["recoveryLease"];
-      if (existingLease !== undefined) {
+      const existingLeaseValue = task.checkpoint["recoveryLease"];
+      if (existingLeaseValue !== undefined) {
         if (
-          existingLease === null || typeof existingLease !== "object" ||
-          Array.isArray(existingLease) ||
-          typeof existingLease["token"] !== "string" ||
-          typeof existingLease["expiresAtMs"] !== "number" ||
-          !Number.isSafeInteger(existingLease["expiresAtMs"])
+          existingLeaseValue === null || typeof existingLeaseValue !== "object" ||
+          Array.isArray(existingLeaseValue)
         ) {
           throw new ConversationIntegrityError("Recovery lease checkpoint is malformed");
         }
-        if (existingLease["expiresAtMs"] > nowMs) {
+        const existingLease = existingLeaseValue as Readonly<Record<string, JsonValue>>;
+        const existingToken = existingLease["token"];
+        const existingExpiry = existingLease["expiresAtMs"];
+        if (
+          typeof existingToken !== "string" ||
+          typeof existingExpiry !== "number" ||
+          !Number.isSafeInteger(existingExpiry)
+        ) {
+          throw new ConversationIntegrityError("Recovery lease checkpoint is malformed");
+        }
+        if (existingExpiry > nowMs) {
           throw new ConversationConflictError("Task is already claimed by another recovery attempt");
         }
       }
