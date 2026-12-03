@@ -246,6 +246,10 @@ test("refuses to append after the open journal is tampered with externally", asy
   );
   database.close();
 
+  assert.throws(
+    () => journal.readSessionEvents("session-001"),
+    RuntimeEventIntegrityError,
+  );
   await assert.rejects(
     journal.append(createEvent("provider.requested", { eventId: "event-requested" })),
     RuntimeEventIntegrityError,
