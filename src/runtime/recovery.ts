@@ -78,19 +78,27 @@ export function assessTaskRecovery(
   }
 
   const requestId = dispatch["requestId"];
-  const matches = auditEvents.filter((event) =>
-    event.requestId === requestId &&
+  const requestEvents = auditEvents.filter((event) => event.requestId === requestId);
+  const identityMismatch = requestEvents.some((event) =>
+    event.userId !== task.userId ||
+    event.agentId !== task.agentId ||
+    event.toolId !== dispatch["toolId"] ||
+    event.action !== dispatch["action"]
+  );
+  const matches = requestEvents.filter((event) =>
     event.userId === task.userId &&
     event.agentId === task.agentId &&
     event.toolId === dispatch["toolId"] &&
     event.action === dispatch["action"]
   );
 
-  if (!auditIntegrityVerified) {
+  if (!auditIntegrityVerified || identityMismatch) {
     return Object.freeze({
       taskId: task.taskId,
       disposition: "manual-reconciliation-required",
-      reason: "The audit chain has not been verified; absence of an event cannot prove that the handler was not dispatched.",
+      reason: identityMismatch
+        ? "The request ID appears in the audit chain with a different owner or tool identity; recovery must fail closed."
+        : "The audit chain has not been verified; absence of an event cannot prove that the handler was not dispatched.",
       requestId,
       matchingAuditEvents: matches.length,
     });

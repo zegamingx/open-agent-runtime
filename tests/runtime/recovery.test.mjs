@@ -91,7 +91,7 @@ test("rejects malformed active dispatch checkpoint", () => {
   );
 });
 
-test("does not match audit records belonging to another owner or tool", () => {
+test("fails closed when a request ID is associated with a different owner or tool", () => {
   const result = assessTaskRecovery(task(), [audit("authorized", { userId: "other-user" })], true);
-  assert.equal(result.disposition, "safe-to-dispatch");
+  assert.equal(result.disposition, "manual-reconciliation-required");
 });
