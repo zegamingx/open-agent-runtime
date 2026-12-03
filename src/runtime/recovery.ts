@@ -1,3 +1,4 @@
+import type { JsonValue } from "../core/security/policy.ts";
 import type { PersistentToolAuditEvent } from "./storage/sqlite-runtime-store.ts";
 import type { StoredTask } from "./storage/sqlite-conversation-store.ts";
 
@@ -63,23 +64,26 @@ export function assessTaskRecovery(
   }
 
   const active = task.checkpoint["activeToolDispatch"];
-  if (
-    active === null || typeof active !== "object" || Array.isArray(active) ||
-    typeof active["requestId"] !== "string" ||
-    typeof active["toolCallId"] !== "string" ||
-    typeof active["toolId"] !== "string" ||
-    typeof active["action"] !== "string"
-  ) {
+  if (active === null || typeof active !== "object" || Array.isArray(active)) {
     throw new TypeError("Tool-dispatching task is missing a valid activeToolDispatch checkpoint.");
   }
+  const dispatch = active as Readonly<Record<string, JsonValue>>;
+  if (
+    typeof dispatch["requestId"] !== "string" ||
+    typeof dispatch["toolCallId"] !== "string" ||
+    typeof dispatch["toolId"] !== "string" ||
+    typeof dispatch["action"] !== "string"
+  ) {
+    throw new TypeError("Tool-dispatching task has an invalid activeToolDispatch identity.");
+  }
 
-  const requestId = active["requestId"];
+  const requestId = dispatch["requestId"];
   const matches = auditEvents.filter((event) =>
     event.requestId === requestId &&
     event.userId === task.userId &&
     event.agentId === task.agentId &&
-    event.toolId === active["toolId"] &&
-    event.action === active["action"]
+    event.toolId === dispatch["toolId"] &&
+    event.action === dispatch["action"]
   );
 
   if (!auditIntegrityVerified) {
