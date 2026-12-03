@@ -29,7 +29,8 @@ export type RuntimeFailureCode =
   | "PROVIDER_FAILURE"
   | "PROVIDER_PROTOCOL_ERROR"
   | "OUTPUT_LIMIT_EXCEEDED"
-  | "TOOL_EXECUTION_NOT_AVAILABLE";
+  | "TOOL_EXECUTION_NOT_AVAILABLE"
+  | "JOURNAL_FAILURE";
 
 export class AgentRuntimeError extends Error {
   readonly code: RuntimeFailureCode;
@@ -38,6 +39,17 @@ export class AgentRuntimeError extends Error {
     super(message, options);
     this.name = "AgentRuntimeError";
     this.code = code;
+  }
+}
+
+export class RuntimeJournalError extends AgentRuntimeError {
+  constructor(cause: unknown) {
+    super(
+      "JOURNAL_FAILURE",
+      "The runtime event journal could not persist a lifecycle event.",
+      { cause },
+    );
+    this.name = "RuntimeJournalError";
   }
 }
 
