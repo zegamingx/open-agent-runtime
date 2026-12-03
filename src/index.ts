@@ -87,3 +87,11 @@ export {
   type CgroupV2Lease,
   type CgroupV2Limits,
 } from "./sandbox/linux/cgroup-v2.ts";
+
+export {
+  RuntimeEventIntegrityError,
+  SqliteRuntimeEventJournal,
+  type RuntimeEventReadOptions,
+  type RuntimeSessionSummary,
+  type SqliteRuntimeEventJournalOptions,
+} from "./runtime/storage/sqlite-event-journal.ts";
