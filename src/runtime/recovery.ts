@@ -1,0 +1,134 @@
+import type { PersistentToolAuditEvent } from "./storage/sqlite-runtime-store.ts";
+import type { StoredTask } from "./storage/sqlite-conversation-store.ts";
+
+export type RecoveryDisposition =
+  | "terminal"
+  | "safe-to-resume"
+  | "provider-retry-required"
+  | "safe-to-dispatch"
+  | "manual-reconciliation-required";
+
+export interface TaskRecoveryAssessment {
+  readonly taskId: string;
+  readonly disposition: RecoveryDisposition;
+  readonly reason: string;
+  readonly requestId?: string;
+  readonly matchingAuditEvents: number;
+}
+
+/**
+ * Classifies a persisted task without performing side effects.
+ *
+ * The caller must obtain auditEvents from a reader that verifies the complete
+ * append-only audit chain (SqliteRuntimeStore.readAuditEvents does this).
+ * An empty but unverified audit list is never evidence that dispatch did not
+ * start.
+ */
+export function assessTaskRecovery(
+  task: StoredTask,
+  auditEvents: readonly PersistentToolAuditEvent[],
+  auditIntegrityVerified: boolean,
+): TaskRecoveryAssessment {
+  if (task.status === "completed" || task.status === "failed" || task.status === "interrupted") {
+    return Object.freeze({
+      taskId: task.taskId,
+      disposition: "terminal",
+      reason: "The task already has a terminal persisted status.",
+      matchingAuditEvents: 0,
+    });
+  }
+
+  if (task.status === "needs-attention" && task.phase !== "tool-dispatching") {
+    throw new TypeError("A needs-attention task must identify its uncertain tool dispatch.");
+  }
+
+  if (task.phase === "provider-pending" || task.phase === "tool-pending") {
+    return Object.freeze({
+      taskId: task.taskId,
+      disposition: "safe-to-resume",
+      reason: task.phase === "tool-pending"
+        ? "No tool dispatch is in flight; the next tool index and conversation checkpoint are durable."
+        : "No tool side effect is in flight; the provider request can be reconstructed from the encrypted conversation.",
+      matchingAuditEvents: 0,
+    });
+  }
+
+  if (task.phase === "awaiting-provider") {
+    return Object.freeze({
+      taskId: task.taskId,
+      disposition: "provider-retry-required",
+      reason: "The provider request may have completed before the process stopped. Retrying can incur duplicate provider cost, but no tool side effect is implied by this phase.",
+      matchingAuditEvents: 0,
+    });
+  }
+
+  const active = task.checkpoint["activeToolDispatch"];
+  if (
+    active === null || typeof active !== "object" || Array.isArray(active) ||
+    typeof active["requestId"] !== "string" ||
+    typeof active["toolCallId"] !== "string" ||
+    typeof active["toolId"] !== "string" ||
+    typeof active["action"] !== "string"
+  ) {
+    throw new TypeError("Tool-dispatching task is missing a valid activeToolDispatch checkpoint.");
+  }
+
+  const requestId = active["requestId"];
+  const matches = auditEvents.filter((event) =>
+    event.requestId === requestId &&
+    event.userId === task.userId &&
+    event.agentId === task.agentId &&
+    event.toolId === active["toolId"] &&
+    event.action === active["action"]
+  );
+
+  if (!auditIntegrityVerified) {
+    return Object.freeze({
+      taskId: task.taskId,
+      disposition: "manual-reconciliation-required",
+      reason: "The audit chain has not been verified; absence of an event cannot prove that the handler was not dispatched.",
+      requestId,
+      matchingAuditEvents: matches.length,
+    });
+  }
+
+  if (matches.length === 0) {
+    return Object.freeze({
+      taskId: task.taskId,
+      disposition: "safe-to-dispatch",
+      reason: "The verified audit chain contains no authorization event for this request ID; ToolExecutor did not pass its write-ahead audit boundary.",
+      requestId,
+      matchingAuditEvents: 0,
+    });
+  }
+
+  const authorized = matches.filter((event) => event.status === "authorized");
+  const executed = matches.filter((event) => event.status === "executed");
+  if (matches.length !== authorized.length + executed.length || authorized.length > 1 || executed.length > 1 || executed.length > authorized.length) {
+    return Object.freeze({
+      taskId: task.taskId,
+      disposition: "manual-reconciliation-required",
+      reason: "The audit history contains an unexpected or inconsistent sequence for this request ID.",
+      requestId,
+      matchingAuditEvents: matches.length,
+    });
+  }
+
+  if (executed.length === 1) {
+    return Object.freeze({
+      taskId: task.taskId,
+      disposition: "manual-reconciliation-required",
+      reason: "The audit confirms handler execution, but the encrypted conversation lacks a verified tool result. Replaying could duplicate a side effect.",
+      requestId,
+      matchingAuditEvents: matches.length,
+    });
+  }
+
+  return Object.freeze({
+    taskId: task.taskId,
+    disposition: "manual-reconciliation-required",
+    reason: "A write-ahead authorization event exists, so dispatch may have started. The outcome is uncertain and must not be replayed.",
+    requestId,
+    matchingAuditEvents: matches.length,
+  });
+}

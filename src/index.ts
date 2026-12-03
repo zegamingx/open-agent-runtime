@@ -118,3 +118,9 @@ export {
   type StoredTaskStatus,
   type TaskReadOptions,
 } from "./runtime/storage/sqlite-conversation-store.ts";
+
+export {
+  assessTaskRecovery,
+  type RecoveryDisposition,
+  type TaskRecoveryAssessment,
+} from "./runtime/recovery.ts";
