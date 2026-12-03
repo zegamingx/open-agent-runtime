@@ -56,7 +56,7 @@ function validateIdentifier(value: string, label: string): void {
  */
 export class ToolRegistry {
   readonly #tools = new Map<string, RegisteredTool>();
-  readonly #validator: Ajv;
+  readonly #validator: InstanceType<typeof Ajv>;
 
   constructor(registrations: readonly ToolRegistration[]) {
     this.#validator = new Ajv({

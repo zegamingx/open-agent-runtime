@@ -71,6 +71,10 @@ export interface ToolExecutorOptions {
 const DEFAULT_MAX_ARGUMENT_BYTES = 64 * 1024;
 const DEFAULT_MAX_RESULT_BYTES = 64 * 1024;
 
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 /**
  * Process-local audit sink for tests and development only.
  * It does not provide durable or tamper-resistant storage.
@@ -132,7 +136,7 @@ export class ToolExecutor {
 
   async execute(request: ToolInvocationRequest): Promise<ToolExecutionResult> {
     this.#validateIdentity(request);
-    if (request.signal?.aborted === true) {
+    if (isAborted(request.signal)) {
       return this.#finish(request, "aborted", "ABORTED");
     }
 
@@ -230,7 +234,7 @@ export class ToolExecutor {
       );
     }
 
-    if (request.signal?.aborted === true) {
+    if (isAborted(request.signal)) {
       return this.#finish(request, "aborted", "ABORTED", decision);
     }
 
@@ -261,7 +265,7 @@ export class ToolExecutor {
       );
     }
 
-    if (request.signal?.aborted === true) {
+    if (isAborted(request.signal)) {
       return this.#finish(
         request,
         "aborted",
