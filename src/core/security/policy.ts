@@ -199,12 +199,21 @@ function bindingMatches(record: ApprovalRecord, request: AuthorizationRequest): 
   );
 }
 
+export interface ApprovalStore {
+  issue(request: AuthorizationRequest, expiresAtMs: number, nowMs?: number): Promise<string>;
+  consume(
+    approvalId: string,
+    request: AuthorizationRequest,
+    nowMs: number,
+  ): Promise<{ readonly ok: boolean; readonly code: string }>;
+}
+
 /**
  * In-memory, single-process approval ledger for the initial policy prototype.
  * Only trusted host code may issue approvals. Production needs durable,
  * authenticated, atomic storage shared by all runtime instances.
  */
-export class ApprovalLedger {
+export class ApprovalLedger implements ApprovalStore {
   readonly #records = new Map<string, ApprovalRecord>();
   readonly #consumed = new Set<string>();
 
@@ -277,9 +286,9 @@ export class ApprovalLedger {
 /** Default-deny policy evaluator. It never invokes tools itself. */
 export class PolicyEngine {
   readonly #actions = new Map<string, ToolActionPolicy>();
-  readonly #approvals: ApprovalLedger;
+  readonly #approvals: ApprovalStore;
 
-  constructor(policies: readonly ToolActionPolicy[], approvals: ApprovalLedger) {
+  constructor(policies: readonly ToolActionPolicy[], approvals: ApprovalStore) {
     this.#approvals = approvals;
     for (const input of policies) {
       requireNonEmpty(input.toolId, "policy.toolId");

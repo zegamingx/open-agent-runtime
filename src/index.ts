@@ -1,5 +1,6 @@
 export {
   ApprovalLedger,
+  type ApprovalStore,
   PolicyEngine,
   type AuditEvent,
   type AuthorizedAction,

@@ -33,14 +33,14 @@ The policy engine independently registers the matching tool/action and capabilit
 - Default maximum result: 64 KiB of canonical UTF-8 JSON.
 - Handlers receive an AbortSignal when supplied. Cancellation is cooperative; JavaScript cannot forcibly stop a handler that ignores it.
 - Handler errors and schema validation details are not copied into execution results or audit records.
-- The in-memory audit sink is not durable or tamper-resistant.
+- InMemoryToolAuditLog is for tests/development only. SqliteRuntimeStore provides a durable metadata-only HMAC-chained audit sink; its external key and local backup-rollback limitation are documented in docs/security/sqlite-runtime-store-v1.md.
 - A host handler may access filesystem or network resources. Such handlers must be reviewed and scoped; this executor does not sandbox them.
 - Tool outputs are untrusted data and must be sanitized before re-entering model context.
 
 ## Required follow-up before production
 
-- Durable, authenticated, append-only audit storage with explicit failure semantics.
-- Durable approval records with atomic single-use consumption across processes.
+- A host key-management integration that loads separate approval/audit keys from the OS keystore or an external secret manager.
+- An external monotonic audit checkpoint to detect restoration of an older valid database backup.
 - Per-action schema versioning and a schema evolution policy.
 - A verified OS sandbox for process, script, hook, and MCP-server execution.
 - Network egress, filesystem, CPU, memory, process-count, and wall-clock limits at the OS boundary.

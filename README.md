@@ -87,7 +87,7 @@ See docs/decisions/0006-git-object-format.md.
 |---|---|---|
 | M0 — Repository and architecture | Published; license remains undecided | Public SHA-256 repository; ADR-0007 selects TypeScript 7.0.2 and Node.js 26.14.0 |
 | M1 — Skill package contract | Implemented; CI passed | Python 3.11–3.14 matrix, 19 unit tests, and two example skill packages |
-| M2 — Security control plane | Policy prototype hardened; milestone open | Immutable authorized-action parameter snapshots, default deny, parameter-bound approvals, expiry/replay, and TOCTOU regression tests |
+| M2 — Security control plane | Durable policy/approval/audit foundation implemented; sandbox milestone open | Host-owned schema executor, SQLite HMAC-bound atomic approvals, HMAC-chained audit, fail-closed dispatch; Linux OS sandbox remains unimplemented |
 | M3 — Single-agent runtime | Single-turn runtime and first optional provider adapter implemented; milestone open | Provider contract, OpenAI Responses adapter with mocked-fetch tests, cancellation, budgets, metadata journal, and fail-closed tool-call handling |
 | M4–M9 | Not started | See ROADMAP.md |
 
