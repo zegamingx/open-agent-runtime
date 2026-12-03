@@ -1,4 +1,5 @@
-import Ajv, {
+import {
+  Ajv,
   type Schema,
   type ValidateFunction,
 } from "ajv";
@@ -56,7 +57,7 @@ function validateIdentifier(value: string, label: string): void {
  */
 export class ToolRegistry {
   readonly #tools = new Map<string, RegisteredTool>();
-  readonly #validator: InstanceType<typeof Ajv>;
+  readonly #validator: Ajv;
 
   constructor(registrations: readonly ToolRegistration[]) {
     this.#validator = new Ajv({
