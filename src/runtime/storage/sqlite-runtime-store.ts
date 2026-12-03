@@ -156,7 +156,11 @@ function verifyPrivatePermissions(path: string, directory: boolean): void {
   if (directory ? !metadata.isDirectory() : !metadata.isFile()) {
     throw new TypeError(directory ? "Database parent must be a directory" : "Database must be a regular file");
   }
-  if (metadata.uid !== process.geteuid()) {
+  const getEffectiveUid = process.geteuid;
+  if (typeof getEffectiveUid !== "function") {
+    throw new Error("The runtime platform does not expose an effective user ID");
+  }
+  if (metadata.uid !== getEffectiveUid()) {
     throw new Error("Database paths must be owned by the effective runtime user");
   }
   if ((metadata.mode & 0o077) !== 0) {
@@ -188,7 +192,7 @@ interface ToolAuditEventShape {
   readonly agentId: string;
   readonly toolId: string;
   readonly action: string;
-  readonly status: string;
+  readonly status: ToolExecutionAuditEvent["status"];
   readonly code: string;
 }
 
