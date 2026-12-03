@@ -116,14 +116,15 @@ function normalizeContinuation(value: ProviderContinuation | undefined, provider
   if (snapshot === null || typeof snapshot !== "object" || Array.isArray(snapshot)) {
     throw new AgentRuntimeError("PROVIDER_PROTOCOL_ERROR", "Provider continuation must be an object.");
   }
-  const keys = Object.keys(snapshot).sort();
-  const items = snapshot["items"];
+  const record = snapshot as Readonly<Record<string, JsonValue>>;
+  const keys = Object.keys(record).sort();
+  const items = record["items"];
   if (
     keys.length !== 2 || keys[0] !== "items" || keys[1] !== "providerId" ||
-    snapshot["providerId"] !== providerId || !Array.isArray(items) ||
+    record["providerId"] !== providerId || !Array.isArray(items) ||
     items.some((item) => item === null || typeof item !== "object" || Array.isArray(item))
   ) throw new AgentRuntimeError("PROVIDER_PROTOCOL_ERROR", "Provider continuation identity or shape is invalid.");
-  return snapshot as unknown as ProviderContinuation;
+  return record as unknown as ProviderContinuation;
 }
 function measureContextCharacters(messages: readonly ProviderMessage[]): number {
   let total = 0;
@@ -236,6 +237,9 @@ export class AgentRuntime {
         });
 
         if(calls.length===0) {
+          if(response.finishReason==="tool-calls") {
+            throw new AgentRuntimeError("PROVIDER_PROTOCOL_ERROR","Provider returned a tool-call finish reason without tool calls.");
+          }
           messages.push(Object.freeze({role:"assistant",content:response.text}));
           if(measureContextCharacters(messages)>this.#maxContextCharacters) throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED","The final response exceeds the configured context limit.");
           const completedAtMs=this.#now();

@@ -227,7 +227,7 @@ export class OpenAIResponsesProvider implements ModelProvider {
     const toolsByIdentity = new Map(
       (request.tools ?? []).map((tool) => [JSON.stringify([tool.toolId, tool.action]), tool.name]),
     );
-    const input = request.messages.flatMap((message) => {
+    const input = request.messages.flatMap<Record<string, unknown>>((message): Record<string, unknown>[] => {
       if (message.role === "tool") {
         if (typeof message.toolCallId !== "string" || message.toolCallId.trim().length === 0) {
           throw new TypeError("tool messages must include a non-empty toolCallId");
@@ -235,7 +235,12 @@ export class OpenAIResponsesProvider implements ModelProvider {
         return [{ type: "function_call_output", call_id: message.toolCallId, output: message.content }];
       }
       if (message.role === "assistant" && message.providerContinuation?.providerId === this.id) {
-        return [...message.providerContinuation.items];
+        return message.providerContinuation.items.map((item): Record<string, unknown> => {
+          if (item === null || typeof item !== "object" || Array.isArray(item)) {
+            throw new TypeError("provider continuation items must be JSON objects");
+          }
+          return item as Record<string, unknown>;
+        });
       }
       if (message.role === "assistant" && message.toolCalls !== undefined) {
         const items: Record<string, unknown>[] = [];
