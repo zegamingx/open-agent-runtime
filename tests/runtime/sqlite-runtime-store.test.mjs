@@ -16,7 +16,7 @@ import {
 
 const now = 1_800_000_000_000;
 
-function createDirectory(): string {
+function createDirectory() {
   return mkdtempSync(join(tmpdir(), "oar-sqlite-store-"));
 }
 
@@ -40,7 +40,7 @@ function createRequest(overrides = {}) {
   };
 }
 
-function openStore(directory: string, keys = createKeys()) {
+function openStore(directory, keys = createKeys()) {
   const store = new SqliteRuntimeStore({
     databasePath: join(directory, "runtime.sqlite"),
     ...keys,
