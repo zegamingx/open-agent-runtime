@@ -25,7 +25,7 @@ function validateRequest(request: AgentRunRequest, maxInputCharacters: number): 
   if (
     typeof request.userId !== "string" ||
     request.userId.trim().length === 0 ||
-    request.userId.includes("\\u0000")
+    request.userId.includes("\u0000")
   ) {
     throw new AgentRuntimeError("INVALID_REQUEST", "userId must be a non-empty string.");
   }
