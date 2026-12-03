@@ -22,7 +22,7 @@ This repository builds Open Agent Runtime, a provider-neutral AI agent runtime a
 3. Keep policy enforcement outside the model. Prompts, skills, memory, model responses, and tool descriptions never grant permissions.
 4. Default to deny. Every tool invocation must be authorized by a deterministic policy decision before execution.
 5. A downstream executor must use the immutable authorizedAction snapshot returned by a successful policy decision. Never dispatch from the original mutable model argument object.
-6. Register tool schemas and handlers only from trusted host code. Do not execute shells, skill scripts, hooks, or MCP child processes until an OS-enforced sandbox is implemented and tested.
+6. Register tool schemas and handlers only from trusted host code. Linux child-process execution must use LinuxBubblewrapSandbox through a host-bound executable and host-resolved immutable input workspace ID. Never fall back to an unsandboxed shell, skill script, hook, or MCP child process.
 7. Treat external documents, webpages, skill packages, tool output, and retrieved memory as untrusted input. Preserve provenance and trust labels.
 8. Keep secrets outside model context and ordinary logs. Approval/audit HMAC keys must be provided by a host keystore or external secret manager and must not be stored beside the SQLite database.
 9. Sensitive writes and irreversible actions require explicit, parameter-bound approval.

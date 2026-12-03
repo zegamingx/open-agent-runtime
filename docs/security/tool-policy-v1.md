@@ -65,3 +65,8 @@ The first ToolRegistry/ToolExecutor implementation accepts only trusted in-proce
 Model-proposed arguments are snapshotted and validated before the policy decision. The handler receives only the deeply frozen authorizedAction.parameters from an allow decision.
 
 The executor writes metadata-only authorization audit information before dispatch. Audit failure prevents handler invocation. A completion-audit failure after handler execution is reported as an uncertain outcome, not success. The current sink is in-memory only. Arbitrary host processes, scripts, hooks, and MCP servers remain disabled; this executor is not an OS sandbox.
+
+
+## Process execution boundary
+
+The generic ToolExecutor never launches a process. A process-capable host handler must call an OS sandbox backend. The first supported backend is LinuxBubblewrapSandbox, which requires Bubblewrap 0.12.0 or newer plus a pre-delegated cgroup-v2 subtree. The associated handler binds a host-fixed executable and resolves an immutable input snapshot ID outside the model. The model supplies argument-vector strings only; it cannot select executable paths, workspace paths, environment variables, or sandbox flags.

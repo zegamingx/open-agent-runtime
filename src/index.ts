@@ -62,3 +62,28 @@ export {
   type ToolExecutorOptions,
   type ToolInvocationRequest,
 } from "./runtime/tools/tool-executor.ts";
+
+export {
+  createSandboxedCommandHandler,
+  SANDBOXED_COMMAND_INPUT_SCHEMA,
+  type SandboxWorkspaceResolver,
+  type SandboxedCommandHandlerOptions,
+} from "./runtime/tools/sandboxed-command-handler.ts";
+
+export {
+  LinuxBubblewrapSandbox,
+  LinuxSandboxUnavailableError,
+  buildBubblewrapArguments,
+  parseBubblewrapVersion,
+  type LinuxBubblewrapSandboxOptions,
+  type LinuxSandboxInvocation,
+  type LinuxSandboxLimits,
+  type LinuxSandboxResult,
+  type LinuxSandboxStatus,
+} from "./sandbox/linux/bubblewrap-sandbox.ts";
+export {
+  CgroupV2Manager,
+  CgroupV2UnavailableError,
+  type CgroupV2Lease,
+  type CgroupV2Limits,
+} from "./sandbox/linux/cgroup-v2.ts";

@@ -39,3 +39,12 @@ Reference: https://genai.owasp.org/top-10-for-agentic-applications-2026/
 ## Trusted tool executor prototype
 
 The host-owned ToolRegistry and ToolExecutor accept only trusted in-process handlers registered by the application. Each action has a strict JSON Schema. The executor validates a detached immutable argument snapshot, invokes the policy engine, writes a metadata-only authorization event before dispatch, and passes only authorizedAction.parameters to the handler. It rejects arbitrary scripts, shells, hooks, and MCP child processes. InMemoryToolAuditLog and ApprovalLedger remain available for tests/development. SqliteRuntimeStore provides durable approval and audit storage with external HMAC keys, atomic single-use consumption, and chain verification. It still requires host key-management integration and an external checkpoint to detect backup rollback. The executor is not an OS sandbox; registered handlers can access host resources and therefore must remain reviewed trusted code.
+
+
+## Linux Bubblewrap sandbox prototype
+
+LinuxBubblewrapSandbox accepts only host-allowlisted, root-owned executables and places each run into a dedicated cgroup-v2 group before the command is started. It applies user, PID, IPC, network, UTS, and cgroup namespaces, disables nested user namespaces, drops capabilities, mounts /usr and the host input snapshot read-only, and creates bounded writable tmpfs mounts for /workspace and /tmp. The environment is cleared. Per-run cgroup controls enforce memory.max, pids.max, and cpu.max; prlimit enforces CPU time, file size, open-file count, and core-dump limits. A parent timeout, AbortSignal, and bounded output-byte limit terminate the cgroup.
+
+Construction requires Bubblewrap 0.12.0 or newer and a host-delegated cgroup-v2 subtree with cpu, memory, and pids controllers already enabled. The runtime does not alter global cgroup settings. If user namespaces, cgroup controllers, Bubblewrap flags, permissions, or other prerequisites are missing, sandbox construction or execution fails closed. It must never fall back to unsandboxed process execution.
+
+This first release does not load a seccomp syscall filter and does not export generated files from its bounded temporary workspace. It is Linux-only. A remote monotonic audit checkpoint is still required to detect restoration of an older valid SQLite database backup.

@@ -18,7 +18,7 @@ A policy decision must be connected to a concrete dispatch boundary. Tool schema
 - Write a metadata-only authorization audit event before handler dispatch. If the audit sink fails, do not dispatch.
 - Bound canonical JSON results to 64 KiB by default. Do not expose handler exception messages or raw arguments in results or audit events.
 - Use an in-memory audit sink for development and tests only.
-- Keep shell, arbitrary scripts, hooks, MCP child processes, and untrusted code execution disabled. This executor dispatches trusted host code and is not a sandbox.
+- Keep process execution outside ToolExecutor itself. Any host handler that needs a child process must use a separately reviewed platform sandbox adapter. Do not execute a shell, arbitrary script, hook, or MCP child process directly on the host.
 
 ## Consequences
 
@@ -33,3 +33,8 @@ A policy decision must be connected to a concrete dispatch boundary. Tool schema
 ## Validation
 
 Tests cover schema validation, additional-property rejection, immutable dispatch parameters, unregistered policy denial, sensitive approvals, write-ahead audit failure, completion-audit uncertainty, sanitized handler failures, byte limits, cancellation, duplicate registration, asynchronous schema rejection, and Proxy input rejection.
+
+
+## Follow-up through ADR-0013
+
+ADR-0013 adds a Linux Bubblewrap/cgroup-v2 backend and a host-bound command handler adapter. This does not change the ToolExecutor's trust contract: the handler is host-registered, but the child process must be launched through the sandbox, with a fixed host executable and host-resolved workspace ID. Windows/macOS process execution remains unsupported.

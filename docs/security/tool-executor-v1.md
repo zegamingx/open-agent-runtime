@@ -2,9 +2,9 @@
 
 ## Scope
 
-The initial executor dispatches only trusted, in-process host handlers. Tool definitions and handlers are never loaded from model responses, skill packages, or remote registries. The executor does not launch shells, child processes, scripts, lifecycle hooks, or MCP server processes.
+The ToolExecutor dispatches only trusted, in-process host handlers. Tool definitions and handlers are never loaded from model responses, skill packages, or remote registries. ToolExecutor itself does not start processes. A host handler that needs process execution must use a reviewed platform sandbox adapter such as LinuxBubblewrapSandbox; it must never call child_process directly.
 
-This component is not an operating-system sandbox. Do not register untrusted code or a handler that shells out to execute an untrusted script. Process and script execution remain blocked until an OS-enforced sandbox is implemented and verified.
+The ToolExecutor is not an operating-system sandbox. The LinuxBubblewrapSandbox adapter is the only current process-execution path and is Linux-only. Do not register a handler that shells out directly, executes an untrusted script on the host, or bypasses the host executable allowlist.
 
 ## Registration
 
@@ -34,7 +34,7 @@ The policy engine independently registers the matching tool/action and capabilit
 - Handlers receive an AbortSignal when supplied. Cancellation is cooperative; JavaScript cannot forcibly stop a handler that ignores it.
 - Handler errors and schema validation details are not copied into execution results or audit records.
 - InMemoryToolAuditLog is for tests/development only. SqliteRuntimeStore provides a durable metadata-only HMAC-chained audit sink; its external key and local backup-rollback limitation are documented in docs/security/sqlite-runtime-store-v1.md.
-- A host handler may access filesystem or network resources. Such handlers must be reviewed and scoped; this executor does not sandbox them.
+- A normal host handler may access filesystem or network resources. Such handlers must be reviewed and scoped. The sandboxed command adapter limits a child process using Bubblewrap and cgroup-v2, but it is Linux-only and has documented residual risks.
 - Tool outputs are untrusted data and must be sanitized before re-entering model context.
 
 ## Required follow-up before production
@@ -42,6 +42,13 @@ The policy engine independently registers the matching tool/action and capabilit
 - A host key-management integration that loads separate approval/audit keys from the OS keystore or an external secret manager.
 - An external monotonic audit checkpoint to detect restoration of an older valid database backup.
 - Per-action schema versioning and a schema evolution policy.
-- A verified OS sandbox for process, script, hook, and MCP-server execution.
+- Seccomp syscall filtering and an independently tested OS sandbox adapter for any process, script, hook, or MCP-server execution.
 - Network egress, filesystem, CPU, memory, process-count, and wall-clock limits at the OS boundary.
 - Adversarial tests for hostile tool output, handler cancellation, result serialization, approval races, and audit recovery.
+
+
+## Sandboxed command adapter
+
+createSandboxedCommandHandler binds one executable path in trusted host configuration and uses a host WorkspaceResolver to obtain an immutable input snapshot ID. The model supplies only argv values, validated against SANDBOXED_COMMAND_INPUT_SCHEMA. It cannot choose the executable, filesystem path, environment, Bubblewrap flags, cgroup, or workspace identifier.
+
+The current Bubblewrap backend exposes the input snapshot read-only at /input and bounded tmpfs at /workspace and /tmp. It returns stdout/stderr and metadata only. It does not export generated files.

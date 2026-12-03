@@ -136,7 +136,7 @@ test("persists metadata-only audit records and verifies the HMAC chain after res
     status: "authorized",
     code: "AUTHORIZED",
     secretArgument: "must-not-be-persisted",
-  } as never);
+  });
   first.store.close();
 
   const second = openStore(directory, keys);
