@@ -18,7 +18,7 @@ Only these event types are accepted:
 | run.completed | Duration; output character count |
 | run.failed | A known runtime failure code |
 
-The event validator enforces exact keys and primitive types for each event. It rejects additional fields, free-form prompt/output text, tool arguments, credential values, custom prototypes, invalid IDs, and unsupported failure codes. The event identity fields are opaque host-provided identifiers and should be non-sensitive, non-user-facing IDs.
+The event validator enforces exact keys and primitive types for each event. It rejects additional fields, free-form prompt/output text, tool arguments, credential values, custom prototypes, NUL-containing identifiers, empty identifiers, and unsupported failure codes. User IDs accept the same non-blank Unicode and whitespace-bearing values as AgentRuntime; they are bound as SQLite parameters and are not interpolated into SQL. Other internal identifiers are bounded to 256 characters. The JOURNAL_FAILURE code distinguishes persistence errors from provider failures.
 
 The single-turn state machine is:
 
@@ -32,10 +32,13 @@ A run may transition to run.failed from run.started, provider.requested, or prov
 - Keep eventKey outside the database directory and distinct from approval and tool-audit keys.
 - The event stream is globally sequenced and HMAC chained with domain-separated event and head formats.
 - SQLite transactions use BEGIN IMMEDIATE semantics for event append and state validation.
-- Update/delete triggers make normal SQL mutation of event rows fail.
+- Exactly two verified append-only triggers protect event rows; unrecognized triggers on the event or head tables cause the journal to fail closed.
+- Append checks that the event insert and authenticated head update each change exactly one row; an unexpected schema object or row-count mismatch aborts the transaction.
 - On open, the implementation verifies sequence continuity, previous hashes, event HMACs, head authentication, event metadata schema, and session transitions.
 - Before every append, the implementation re-verifies the complete chain inside the same immediate write transaction. This prevents an already-open writer from extending a journal that was modified externally after startup.
 - On reads, integrity verification and the subsequent event/session query execute inside one SQLite deferred read transaction, so both observe the same database snapshot and cannot be separated by an external writer's commit.
+- The constructor rejects paths with leading/trailing whitespace before filesystem access because the SQLite driver normalizes its filename argument. Busy timeouts must be within the driver-supported signed 32-bit range.
+- An initialized schema with a missing authenticated head is treated as corruption, even when its event table is empty; only a genuinely new schema may create a genesis head.
 - On POSIX systems, the parent directory must be owned by the effective runtime user and grant no group/other permissions; the database file is created with mode 0600.
 
 The local HMAC chain detects modification, reordering, truncation, and wrong-key use when the chain is verified. It cannot detect replacement with an older, internally valid database backup unless a trusted external monotonic checkpoint is maintained. Key rotation and checkpoint anchoring are not part of v1.
