@@ -262,11 +262,12 @@ export class SqliteConversationStore {
     }
     const parent = dirname(options.databasePath);
     let database: InstanceType<typeof Database>;
+    let databaseExistedBeforeOpen = false;
     try {
       mkdirSync(parent, { recursive: true, mode: 0o700 });
       verifyPrivatePermissions(parent, true);
-      const existed = existsSync(options.databasePath);
-      if (existed) {
+      databaseExistedBeforeOpen = existsSync(options.databasePath);
+      if (databaseExistedBeforeOpen) {
         const meta = lstatSync(options.databasePath);
         if (meta.isSymbolicLink() || !meta.isFile()) throw new TypeError("Database path must be a regular non-symlink file");
         verifyPrivatePermissions(options.databasePath, false);
@@ -278,7 +279,11 @@ export class SqliteConversationStore {
     this.#maxConversationBytes = maxConversationBytes;
     this.#maxTaskBytes = maxTaskBytes;
     try {
-      if (!existsSync(options.databasePath) && process.platform !== "win32") chmodSync(options.databasePath, 0o600);
+      // SQLite creates a new database file using the process umask. Tighten it
+      // immediately after open, before the post-open permission verification.
+      if (!databaseExistedBeforeOpen && process.platform !== "win32") {
+        chmodSync(options.databasePath, 0o600);
+      }
       this.#database.pragma("journal_mode = WAL");
       this.#database.pragma("synchronous = FULL");
       this.#database.pragma("trusted_schema = OFF");

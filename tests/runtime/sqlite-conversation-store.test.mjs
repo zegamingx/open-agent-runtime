@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -17,6 +17,9 @@ test("encrypts conversation and task checkpoints across restarts",()=>{
   {role:"user",content:"sensitive prompt phrase"},{role:"assistant",content:"sensitive response phrase"},
  ]});
  store.createTask({taskId:"task-001",...identity(),phase:"provider-pending",createdAtMs,checkpoint:{step:1}});
+ if (process.platform !== "win32") {
+  assert.equal(statSync(join(dir,"conversations.sqlite")).mode & 0o077,0);
+ }
  assert.equal(store.listRecoverableTasks({userId:"user-001",agentId:"agent.default"}).length,1);
  store.close();
  const raw=readFileSync(join(dir,"conversations.sqlite"));
