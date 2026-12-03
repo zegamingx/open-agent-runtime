@@ -216,7 +216,7 @@ function normalizeEventData(
   const keys = (ownKeys as string[]).sort();
   for (const key of keys) {
     const descriptor = Object.getOwnPropertyDescriptor(data, key);
-    if (descriptor === undefined || descriptor.enumerable !== true || !("value" in descriptor)) {
+    if (descriptor === undefined || !("value" in descriptor)) {
       throw new TypeError("Runtime event data must use enumerable data properties only");
     }
   }
