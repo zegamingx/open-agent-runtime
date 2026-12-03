@@ -437,3 +437,20 @@ test("rejects driver-normalized paths and invalid busy timeouts before filesyste
   assert.equal(existsSync(timeoutDirectory), false);
   rmSync(directory, { recursive: true, force: true });
 });
+
+
+test("persists JOURNAL_FAILURE as a distinct terminal session outcome", async () => {
+  const directory = createDirectory();
+  const eventKey = createEventKey();
+  const journal = openJournal(directory, eventKey);
+  await journal.append(createEvent("run.started"));
+  await journal.append(createEvent("run.failed", {
+    eventId: "event-journal-failed",
+    data: { failureCode: "JOURNAL_FAILURE" },
+  }));
+  const summary = journal.getSession("session-001");
+  assert.equal(summary.status, "failed");
+  assert.equal(summary.failureCode, "JOURNAL_FAILURE");
+  journal.close();
+  rmSync(directory, { recursive: true, force: true });
+});
