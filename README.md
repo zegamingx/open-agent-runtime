@@ -2,92 +2,105 @@
 
 **A provider-neutral foundation for portable AI skills, controlled tool execution, and auditable agent orchestration.**
 
-> **Project status:** Architecture bootstrap is published on GitHub. The M1 skill-package validator is implemented and a CI workflow is now configured. The agent runtime is not implemented and this project is not production-ready.
+> Project status: The public SHA-256 GitHub repository is active. The Agent Skills validator is implemented. A TypeScript security-policy prototype now exists, but the single-agent runtime, persistent approval service, and operating-system sandbox are not yet implemented. This project is not production-ready.
 
-Open Agent Runtime (OAR) is an independent open-source project direction for building AI agents without binding skills, execution policy, memory, or orchestration to one model vendor.
+Open Agent Runtime (OAR) is an independent project direction for building AI agents without binding skills, execution policy, memory, or orchestration to one model vendor.
 
-The project takes the uploaded *Arsitektur Skill Agen Muse AI* blueprint as its initial product direction. It deliberately separates durable architectural ideas from vendor-specific claims and experimental research components.
+The project takes the uploaded Arsitektur Skill Agen Muse AI blueprint as its initial product direction. It deliberately separates durable architectural ideas from vendor-specific claims and experimental research components.
 
 ## Project goals
 
-- **Portable skills:** use the open Agent Skills directory format as the compatibility baseline.
-- **Provider-neutral runtime:** isolate model-specific APIs behind explicit provider adapters.
-- **Secure execution:** enforce permissions and isolation outside model-generated instructions.
-- **Auditable orchestration:** make task state, tool calls, approvals, and agent hand-offs inspectable.
-- **Reliable memory:** retain scoped, attributable information with admission and retrieval controls.
-- **Measured evolution:** evaluate proposed skill changes before they can replace a known-good version.
-- **Optional integrations:** support MCP, Muse, local models, CLI environments, and edge targets as adapters—not as architectural dependencies.
+- Portable skills based on the open Agent Skills directory format.
+- Provider-neutral runtime behind explicit model adapters.
+- Security enforced outside model-generated instructions.
+- Auditable orchestration, task state, tool calls, and approvals.
+- Scoped, attributable memory with admission and retrieval controls.
+- Measured skill evolution with isolated candidates and independent evaluation.
+- Optional MCP, Muse, local model, CLI, and edge integrations.
 
-## Non-goals for the bootstrap milestone
-
-- Reimplementing a foundation model or training a model from scratch.
-- Shipping an autonomous agent that can execute arbitrary host commands.
-- Enabling self-modification of production skills.
-- Requiring a particular hosted model, API vendor, or cloud runtime.
-- Building ESP32/Linux edge support before the core runtime and security contracts are stable.
-- Claiming superiority over all public agent repositories without reproducible comparative benchmarks.
-
-## Architectural map
+## Architecture
 
 | Layer | Responsibility |
 |---|---|
-| `specs/` | Stable contracts and schemas for skills, tools, policy, and agent messages |
-| `runtime/` | Agent execution loop, sessions, task state, cancellation, and persistence |
-| `core/security/` | Permission checks, approvals, sandbox policy, secret handling, and audit events |
-| `core/orchestrator/` | Task graph, subagent lifecycle, work isolation, scheduling, and recovery |
-| `core/reasoning/` | Planning and optional expensive reasoning strategies |
-| `core/memory/` | Scoped memory admission, storage, retrieval, and provenance |
-| `core/evaluation/` | Deterministic checks, model-based evaluation, and regression suites |
-| `core/evolution/` | Isolated candidate generation and gated promotion of skill changes |
-| `providers/` | Model-provider adapters and capability normalization |
-| `adapters/` | MCP, Muse, CLI, and edge integrations |
-| `sandbox/` | Platform-specific constrained execution backends |
+| specs/ | Contracts and schemas for skills, tools, policy, and agent messages |
+| src/runtime/ | Agent execution loop, sessions, task state, cancellation, and persistence |
+| src/core/security/ | Permission checks, approvals, sandbox policy, secrets, and audit |
+| src/core/orchestrator/ | Task graph, subagent lifecycle, isolation, scheduling, and recovery |
+| src/core/reasoning/ | Planning and optional advanced reasoning |
+| src/core/memory/ | Scoped memory admission, storage, retrieval, and provenance |
+| src/core/evaluation/ | Deterministic checks, model-based evaluation, and regression suites |
+| src/core/evolution/ | Isolated candidate generation and gated skill promotion |
+| src/providers/ | Model-provider adapters and capability normalization |
+| src/adapters/ | MCP, Muse, CLI, and edge integrations |
+| src/sandbox/ | Platform-specific constrained execution backends |
+| tools/ | Python repository tooling and skill package validation |
 
-The initial implementation order is security-aware and incremental. See [ROADMAP.md](ROADMAP.md) and the architecture decision records in [`docs/decisions/`](docs/decisions/).
+## Skill compatibility
 
-## Compatibility baseline
+A skill is a directory containing SKILL.md with YAML frontmatter (name and description) and Markdown instructions. Standard optional directories include scripts/, references/, and assets/. Other resources are allowed; the package format is not a closed directory allowlist.
 
-A skill is initially represented as a directory containing a `SKILL.md` file with YAML frontmatter (`name` and `description`) and Markdown instructions. Optional `scripts/`, `references/`, and `assets/` may be added as needed. The runtime must treat skill instructions and bundled resources as **untrusted content**, not as an authorization source.
+The validator checks required and optional metadata types, duplicate YAML keys, name/directory consistency, path traversal, unsafe link schemes, symlinks, case-insensitive path collisions throughout the package, and the repository's 500-line SKILL.md limit.
 
-The project will not introduce a custom `.mda` source format until an implementation demonstrates a concrete need that cannot be met cleanly by the open format. See [ADR-0002](docs/decisions/0002-skill-format.md).
+Run the skill tooling:
 
-## M1 skill validator
+    python -m pip install -r tools/requirements.txt
+    python -m unittest discover -s tests -v
+    python tools/validate_skills.py examples/skills
 
-The current validator is repository tooling, not agent runtime code. It checks YAML frontmatter, required metadata, skill-name rules, directory/name consistency, local resource paths, package layout, case-insensitive collisions in `scripts/` and `references/`, duplicate YAML keys, and the repository's 500-line `SKILL.md` limit.
+## Runtime stack
 
-```bash
-python -m pip install -r tools/requirements.txt
-python -m unittest discover -s tests -v
-python tools/validate_skills.py examples/skills
-```
+- Node.js 26.14.0 LTS is the supported runtime baseline.
+- TypeScript 7.0.2 is the strict type-checking toolchain.
+- Runtime source uses ESM and Node's stable TypeScript type stripping. Keep source syntax erasable and run static type checking separately.
+- Python is used for repository tooling and portable skill scripts.
+- Provider and MCP SDKs belong behind adapters, not in core contracts.
 
-The validator uses PyYAML only as a development-tooling dependency. Runtime language selection remains deferred under [ADR-0004](docs/decisions/0004-runtime-language-selection.md).
+See docs/decisions/0007-typescript-runtime.md for the language decision and trade-offs.
+
+## Runtime development
+
+Install the exact-pinned TypeScript compiler dependency with npm, then run:
+
+    npm install
+    npm run typecheck
+    npm test
+
+The runtime requires Node.js 26.14.0 or newer within the 26.x LTS line. Type stripping does not perform static type checking.
+
+## Security policy prototype
+
+The initial TypeScript policy engine supports default-deny tool/action registration, capability matching, optional agent allowlists, and parameter-bound single-use approvals for sensitive actions. The initial approval ledger is in-memory only.
+
+This prototype does not execute tools, persist approval state, isolate processes, filter network access, or enforce filesystem restrictions. Do not treat it as a sandbox or use it to run untrusted code. See SECURITY.md and docs/security/tool-policy-v1.md.
 
 ## Git object format
 
-The GitHub repository was created with **SHA-256** as its native Git object format. The remote's commit and tree identifiers are 64 hexadecimal characters. This format is fixed for the lifetime of the repository; do not recreate the local repository with the default SHA-1 format or force-push a differently formatted history.
+The GitHub repository uses SHA-256 as its native Git object format. Its commit and tree identifiers are 64 hexadecimal characters. This format is fixed for the lifetime of the repository; do not recreate the local repository with SHA-1 or force-push a differently formatted history.
 
-Use `git clone https://github.com/zegamingx/open-agent-runtime.git` to create a local working copy. A clone inherits the remote object format. Use Git 2.30 or newer and Git tooling that supports SHA-256 repositories. The GitHub SHA-256 repository option is documented as a preview, so compatibility of every external Git client and integration must be verified before adopting it.
+Use git clone https://github.com/zegamingx/open-agent-runtime.git to create a local working copy. A clone inherits the remote object format. Use Git 2.30 or newer and Git tooling that supports SHA-256 repositories. GitHub documents its SHA-256 repository option as preview, so compatibility of external clients and integrations must be verified.
 
-See [ADR-0006](docs/decisions/0006-git-object-format.md).
+See docs/decisions/0006-git-object-format.md.
 
 ## Development status
 
 | Milestone | State | Evidence |
 |---|---|---|
-| M0 — Architecture bootstrap | Published; license and runtime-language decisions remain open | Public GitHub repository using SHA-256; architecture, scope, security policy, roadmap, and ADRs |
-| M1 — Skill package contract | Initial validator implemented; milestone not yet closed | 14 local unit tests, 2 example skill packages, and a GitHub Actions CI workflow |
-| M2–M9 | Not started | See [ROADMAP.md](ROADMAP.md) |
+| M0 — Repository and architecture | Published; license remains undecided | Public SHA-256 repository; ADR-0007 selects TypeScript 7.0.2 and Node.js 26.14.0 |
+| M1 — Skill package contract | Validator implemented; CI verification pending for expanded checks | Python unit tests and two example packages |
+| M2 — Security control plane | Initial prototype implemented; milestone open | Sixteen TypeScript tests cover default deny, capability checks, approval binding, expiry, replay, and parameter validation |
+| M3–M9 | Not started | See ROADMAP.md |
 
-No runtime behavior should be considered implemented merely because it appears in architecture documents. M1 is not complete until the remote CI workflow passes and the contract receives review.
+Milestones close only when acceptance criteria and remote CI evidence pass. No runtime behavior is implemented merely because it appears in an architecture document.
 
 ## Primary references
 
-- [Agent Skills specification](https://agentskills.io/specification)
-- [Agent Skills reference repository](https://github.com/agentskills/agentskills)
-- [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/top-10-for-agentic-applications-2026/)
-- [Model Context Protocol specification](https://modelcontextprotocol.io/specification/2026-07-28)
-- [GitHub REST API: repository hash algorithm](https://docs.github.com/en/rest/repos/repos#get-the-hash-algorithm-for-a-repository)
+- Agent Skills specification: https://agentskills.io/specification
+- Agent Skills reference repository: https://github.com/agentskills/agentskills
+- OWASP Top 10 for Agentic Applications 2026: https://genai.owasp.org/top-10-for-agentic-applications-2026/
+- Model Context Protocol specification: https://modelcontextprotocol.io/specification/2026-07-28
+- MCP TypeScript SDK: https://github.com/modelcontextprotocol/typescript-sdk
+- Node.js releases: https://nodejs.org/en/download/current/
+- TypeScript: https://www.npmjs.com/package/typescript
 
 ## License
 

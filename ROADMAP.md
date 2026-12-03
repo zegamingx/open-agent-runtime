@@ -6,54 +6,61 @@ Roadmap items are goals, not claims of implemented functionality. Each milestone
 
 - Establish repository identity, architecture boundaries, engineering rules, and threat model.
 - Record initial architecture decisions.
-- Create and publish the standalone GitHub repository.
-- Select repository license and runtime language through explicit decisions.
-- Preserve the repository's selected SHA-256 Git object format in all local development clones and CI.
+- Publish the standalone GitHub repository.
+- Select repository license through an explicit decision.
+- Preserve the selected SHA-256 Git object format in local clones and CI.
+- Select a supported runtime language and toolchain.
 
-**Current state:** the public GitHub repository exists at https://github.com/zegamingx/open-agent-runtime and its remote commit/tree identifiers confirm the SHA-256 object format. Architecture records are published. License selection and runtime-language evaluation remain open.
+Current state: the public repository exists at https://github.com/zegamingx/open-agent-runtime. Remote commit and tree identifiers confirm SHA-256. ADR-0007 selects TypeScript 7.0.2 and Node.js 26.14.0 LTS. License selection remains open.
 
-**Exit criteria:** remote repository exists with the reviewed bootstrap; documents are reviewed; license and language decisions are recorded; developer clone instructions are verified; no production-readiness claims remain.
+Exit criteria: remote repository and documents are reviewed; license decision is recorded; SHA-256 clone workflow is documented; runtime toolchain CI passes.
 
 ## M1 — Skill package contract
 
-- Implement discovery for standard Agent Skills directories.
-- Validate `SKILL.md` frontmatter and naming constraints.
-- Validate package layout and reject path traversal or unsafe resource references.
-- Add positive and negative activation/package test fixtures.
-- Produce deterministic validation output suitable for CI.
+- Discover standard Agent Skills directories.
+- Validate SKILL.md frontmatter and required and optional metadata.
+- Enforce name and parent-directory consistency.
+- Reject duplicate YAML keys, unsafe links, package path traversal, and symlinks.
+- Detect case-insensitive collisions throughout the package.
+- Add positive and negative package fixtures and deterministic CI output.
 
-**Current state:** initial Python validator and fourteen unit tests are implemented; the two example packages pass locally. A GitHub Actions CI workflow now runs the tests and package validator on Python 3.11–3.14. M1 remains open until the remote workflow passes and the contract receives review.
+Current state: Python validator and nineteen unit tests pass locally. Two example skill packages pass. Optional license, compatibility, metadata, and allowed-tools fields receive type checks. Additional resource directories are allowed. Remote CI evidence for the expanded validator is pending.
 
-**Exit criteria:** conformance tests pass in CI; invalid packages fail closed; sample skills load progressively; validator behavior is reviewed against the upstream specification.
+Exit criteria: conformance tests pass in CI; invalid packages fail closed; examples validate; behavior is reviewed against the upstream specification.
 
-## M2 — Security and execution boundary
+## M2 — Security policy and execution boundary
 
 - Define tool identity, permission scopes, policy decisions, and approval objects.
-- Implement deny-by-default tool authorization.
+- Implement deny-by-default tool/action authorization.
+- Require exact parameter-bound approvals for sensitive writes.
+- Prevent approval replay and expiry bypass.
 - Add a constrained process execution backend for the first supported OS.
 - Enforce working-directory, filesystem, network, time, and resource limits where supported.
-- Add event audit records and secret redaction.
+- Add durable audit records and secret redaction.
 
-**Exit criteria:** unauthorized actions are blocked; isolation behavior is tested; sensitive operations require parameter-bound approval.
+Current state: a TypeScript policy-engine prototype exists. It supports tool/action allowlisting, capability matching, optional per-agent allowlists, an in-memory approval ledger, canonical JSON parameter binding, expiry, single-use enforcement, and metadata-only audit events. Sixteen runtime tests pass locally. No tool executor, durable approval service, or OS sandbox is implemented. M2 remains open.
+
+Exit criteria: unauthorized actions are blocked; sensitive actions require parameter-bound approval; isolation and resource limits are tested at the OS boundary; audit events are durable and redact secrets.
 
 ## M3 — Minimal single-agent runtime
 
-- Implement session and task state.
-- Add provider interface and one reference provider adapter.
+- Implement session and task lifecycle.
+- Add a provider-neutral interface and one reference provider adapter.
 - Add tool registry and schema validation.
-- Connect model-proposed tool-call lifecycle to the security engine.
+- Connect model-proposed tool calls to the security engine.
+- Execute only through supported constrained adapters.
 - Support cancellation, bounded retries, and append-only event history.
 
-**Exit criteria:** end-to-end sample task runs; all side effects are policy-gated and auditable.
+Exit criteria: an end-to-end sample task runs; every side effect is policy-gated, sandboxed where required, and auditable.
 
 ## M4 — MCP and provider interoperability
 
 - Add MCP client/server integration behind adapter interfaces.
-- Track protocol version and supported capabilities explicitly.
-- Add a second provider or local model adapter to prove the abstraction is real.
+- Track protocol version and declared capabilities.
+- Add a second provider or local model adapter.
 - Test authorization and failure handling across adapters.
 
-**Exit criteria:** the same skill and task contract works with two distinct providers; MCP tools cannot bypass policy.
+Exit criteria: the same skill and task contract works with two distinct providers; MCP tools cannot bypass policy.
 
 ## M5 — Orchestration
 
@@ -62,7 +69,7 @@ Roadmap items are goals, not claims of implemented functionality. Each milestone
 - Add bounded parallel execution, cancellation, resource budgets, and safe result integration.
 - Add independent review of generated changes.
 
-**Exit criteria:** parallel tasks cannot overwrite shared state silently; partial failures and retries are recoverable.
+Exit criteria: parallel tasks cannot overwrite shared state silently; partial failures and retries are recoverable.
 
 ## M6 — Memory
 
@@ -71,7 +78,7 @@ Roadmap items are goals, not claims of implemented functionality. Each milestone
 - Start with deterministic lexical retrieval; add semantic and entity fusion only after measurement.
 - Add memory poisoning and cross-scope leakage tests.
 
-**Exit criteria:** retrieval is measurable, provenance is preserved, and memory cannot grant authority.
+Exit criteria: retrieval is measurable, provenance is preserved, and memory cannot grant authority.
 
 ## M7 — Selective reasoning
 
@@ -79,7 +86,7 @@ Roadmap items are goals, not claims of implemented functionality. Each milestone
 - Add optional candidate generation/voting or Tree of Thoughts for suitable tasks.
 - Track quality, latency, token use, and cost against a direct baseline.
 
-**Exit criteria:** advanced reasoning improves a defined task suite enough to justify its added cost and latency.
+Exit criteria: advanced reasoning improves a defined task suite enough to justify its added cost and latency.
 
 ## M8 — Skill evaluation and evolution
 
@@ -88,7 +95,7 @@ Roadmap items are goals, not claims of implemented functionality. Each milestone
 - Add regression and cross-provider gates.
 - Require human release approval for promotion.
 
-**Exit criteria:** candidate promotion is reproducible, auditable, and cannot alter stable skills during ordinary execution.
+Exit criteria: candidate promotion is reproducible, auditable, and cannot alter stable skills during ordinary execution.
 
 ## M9 — Optional integrations
 
@@ -96,7 +103,7 @@ Roadmap items are goals, not claims of implemented functionality. Each milestone
 - Add CLI and desktop integrations.
 - Evaluate Linux/ESP32 edge adapters separately.
 
-**Exit criteria:** integrations remain optional; the core runtime works when all vendor adapters are absent.
+Exit criteria: integrations remain optional; the core runtime works when all vendor adapters are absent.
 
 ## Release policy
 

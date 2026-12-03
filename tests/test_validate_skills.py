@@ -116,13 +116,76 @@ class SkillValidatorTests(unittest.TestCase):
         (references / "Guide.md").write_text("one", encoding="utf-8")
         (references / "guide.md").write_text("two", encoding="utf-8")
         messages = "\n".join(str(issue) for issue in validate_root(self.root))
-        self.assertIn("case-insensitive path collision", messages)
+        self.assertIn("case-insensitive package path collision", messages)
 
-    def test_rejects_unsupported_top_level_directory(self) -> None:
+    def test_accepts_additional_package_directories(self) -> None:
         skill_file = self.write_skill("sample-skill", self.valid_skill())
-        (skill_file.parent / "private-tools").mkdir()
+        extensions = skill_file.parent / "extensions"
+        extensions.mkdir()
+        (extensions / "manifest.json").write_text("{}", encoding="utf-8")
+        self.assertEqual([], validate_root(self.root))
+
+    def test_rejects_case_insensitive_collision_in_assets(self) -> None:
+        skill_file = self.write_skill("sample-skill", self.valid_skill())
+        assets = skill_file.parent / "assets"
+        assets.mkdir()
+        (assets / "Logo.svg").write_text("one", encoding="utf-8")
+        (assets / "logo.svg").write_text("two", encoding="utf-8")
         messages = "\n".join(str(issue) for issue in validate_root(self.root))
-        self.assertIn("unsupported top-level directory", messages)
+        self.assertIn("case-insensitive package path collision", messages)
+
+    def test_accepts_optional_agent_skills_metadata(self) -> None:
+        content = (
+            "---\n"
+            "name: sample-skill\n"
+            "description: A valid sample skill.\n"
+            "license: Apache-2.0\n"
+            "compatibility: Requires git and network access.\n"
+            "metadata:\n"
+            "  author: example-org\n"
+            "  version: '1.0'\n"
+            "allowed-tools: Read Bash(git:*)\n"
+            "---\n\n# Sample\n"
+        )
+        self.write_skill("sample-skill", content)
+        self.assertEqual([], validate_root(self.root))
+
+    def test_rejects_invalid_optional_compatibility_length(self) -> None:
+        content = (
+            "---\n"
+            "name: sample-skill\n"
+            "description: A valid sample skill.\n"
+            f"compatibility: {'x' * 501}\n"
+            "---\n"
+        )
+        self.write_skill("sample-skill", content)
+        messages = "\n".join(str(issue) for issue in validate_root(self.root))
+        self.assertIn("compatibility' exceeds 500 characters", messages)
+
+    def test_rejects_non_string_metadata_values(self) -> None:
+        content = (
+            "---\n"
+            "name: sample-skill\n"
+            "description: A valid sample skill.\n"
+            "metadata:\n"
+            "  version: 1\n"
+            "---\n"
+        )
+        self.write_skill("sample-skill", content)
+        messages = "\n".join(str(issue) for issue in validate_root(self.root))
+        self.assertIn("all 'metadata' keys and values must be strings", messages)
+
+    def test_rejects_non_string_allowed_tools(self) -> None:
+        content = (
+            "---\n"
+            "name: sample-skill\n"
+            "description: A valid sample skill.\n"
+            "allowed-tools: [Read, Write]\n"
+            "---\n"
+        )
+        self.write_skill("sample-skill", content)
+        messages = "\n".join(str(issue) for issue in validate_root(self.root))
+        self.assertIn("allowed-tools' must be a space-delimited string", messages)
 
     def test_rejects_long_skill_document(self) -> None:
         long_body = "\n".join(f"Line {index}" for index in range(510))

@@ -4,6 +4,8 @@ build/
 dist/
 out/
 coverage/
+node_modules/
+*.tsbuildinfo
 
 # Local state and secrets
 .env
@@ -32,3 +34,6 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
+
+# Node tooling
+npm-debug.log*

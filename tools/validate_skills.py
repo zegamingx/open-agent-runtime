@@ -48,7 +48,6 @@ SKILL_NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MARKDOWN_LINK_PATTERN = re.compile(
     r"!?\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)"
 )
-ALLOWED_TOP_LEVEL_DIRECTORIES = {"scripts", "references", "assets"}
 MAX_SKILL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 MAX_SKILL_LINES = 500
@@ -145,21 +144,43 @@ def _validate_metadata(
             )
         )
 
-    return issues
+    license_value = metadata.get("license")
+    if license_value is not None and (
+        not isinstance(license_value, str) or not license_value.strip()
+    ):
+        issues.append(
+            ValidationIssue(skill_file, "optional field 'license' must be a non-empty string")
+        )
 
-
-def _validate_top_level_layout(skill_dir: Path) -> list[ValidationIssue]:
-    issues: list[ValidationIssue] = []
-    for child in sorted(skill_dir.iterdir(), key=lambda item: item.name.casefold()):
-        if child.name == "SKILL.md":
-            continue
-        if child.is_dir() and child.name not in ALLOWED_TOP_LEVEL_DIRECTORIES:
+    compatibility = metadata.get("compatibility")
+    if compatibility is not None:
+        if not isinstance(compatibility, str) or not compatibility.strip():
             issues.append(
-                ValidationIssue(
-                    child,
-                    "unsupported top-level directory; use scripts/, references/, or assets/",
-                )
+                ValidationIssue(skill_file, "optional field 'compatibility' must be a non-empty string")
             )
+        elif len(compatibility) > 500:
+            issues.append(
+                ValidationIssue(skill_file, "optional field 'compatibility' exceeds 500 characters")
+            )
+
+    additional_metadata = metadata.get("metadata")
+    if additional_metadata is not None:
+        if not isinstance(additional_metadata, dict):
+            issues.append(ValidationIssue(skill_file, "optional field 'metadata' must be a mapping"))
+        elif any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in additional_metadata.items()
+        ):
+            issues.append(
+                ValidationIssue(skill_file, "all 'metadata' keys and values must be strings")
+            )
+
+    allowed_tools = metadata.get("allowed-tools")
+    if allowed_tools is not None and not isinstance(allowed_tools, str):
+        issues.append(
+            ValidationIssue(skill_file, "optional field 'allowed-tools' must be a space-delimited string")
+        )
+
     return issues
 
 
@@ -172,28 +193,26 @@ def _validate_symlinks(skill_dir: Path) -> list[ValidationIssue]:
 
 
 def _validate_case_collisions(skill_dir: Path) -> list[ValidationIssue]:
+    """Reject package paths that collide on case-insensitive filesystems."""
     issues: list[ValidationIssue] = []
-    for directory_name in ("scripts", "references"):
-        directory = skill_dir / directory_name
-        if not directory.is_dir():
-            continue
+    seen: dict[str, Path] = {}
 
-        seen: dict[str, Path] = {}
-        for entry in sorted(directory.rglob("*"), key=lambda item: item.as_posix().casefold()):
-            if entry.is_symlink() or not entry.is_file():
-                continue
-            relative_name = entry.relative_to(directory).as_posix()
-            normalized = relative_name.casefold()
-            previous = seen.get(normalized)
-            if previous is not None and previous != entry:
-                issues.append(
-                    ValidationIssue(
-                        entry,
-                        f"case-insensitive path collision with '{previous.relative_to(directory).as_posix()}'",
-                    )
+    for entry in sorted(skill_dir.rglob("*"), key=lambda item: item.as_posix().casefold()):
+        if entry.is_symlink():
+            continue  # Reported separately by _validate_symlinks.
+        relative_name = entry.relative_to(skill_dir).as_posix()
+        normalized = relative_name.casefold()
+        previous = seen.get(normalized)
+        if previous is not None and previous != entry:
+            issues.append(
+                ValidationIssue(
+                    entry,
+                    f"case-insensitive package path collision with '{previous.relative_to(skill_dir).as_posix()}'",
                 )
-            else:
-                seen[normalized] = entry
+            )
+        else:
+            seen[normalized] = entry
+
     return issues
 
 
@@ -272,7 +291,6 @@ def validate_skill(skill_file: Path) -> list[ValidationIssue]:
         issues.extend(_validate_metadata(skill_file, metadata))
 
     skill_root = skill_file.parent
-    issues.extend(_validate_top_level_layout(skill_root))
     issues.extend(_validate_symlinks(skill_root))
     issues.extend(_validate_case_collisions(skill_root))
     markdown_files = sorted(

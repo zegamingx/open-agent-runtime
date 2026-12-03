@@ -1,16 +1,15 @@
 # ADR-0004: Defer Runtime Language Selection Until a Technical Evaluation
 
-- **Status:** Proposed
-- **Date:** 2026-12-03
+- Status: Superseded by ADR-0007
+- Date: 2026-12-03
 
 ## Context
 
-The blueprint uses Python for portable skill scripts but does not establish a language for the runtime, security control plane, or orchestration engine. Selecting one language without evaluating provider SDKs, MCP support, process isolation, concurrency, packaging, and Windows/Linux/macOS requirements would be premature.
+The initial blueprint uses Python for portable skill scripts but does not establish a language for the runtime, security control plane, or orchestration engine.
 
-## Decision
+## Historical decision
 
-Do not lock the runtime language in the architecture bootstrap. Before M1 implementation, run a small, time-boxed evaluation of viable stacks using the same acceptance checklist:
-
+The initial bootstrap deferred language selection and recorded evaluation criteria:
 - Current stable provider and MCP SDK support.
 - Structured concurrency, cancellation, and task supervision.
 - Strong schema validation and type-safe tool contracts.
@@ -19,9 +18,8 @@ Do not lock the runtime language in the architecture bootstrap. Before M1 implem
 - Cross-platform maintenance and contributor availability.
 - Testability and security review surface.
 
-Python may remain the default language for bundled skill scripts even if the core runtime uses another language.
+## Status change
 
-## Consequences
+The maintainer has accepted TypeScript 7.0.2 on Node.js 26.14.0 LTS as the runtime baseline. The current decision and rationale are recorded in ADR-0007.
 
-- No language-specific framework or dependency is introduced prematurely.
-- The first executable milestone follows an explicit ADR recording the chosen language and tested toolchain.
+Python remains available for bundled skill scripts and repository tooling. This ADR is retained as the history of the initial deferral.

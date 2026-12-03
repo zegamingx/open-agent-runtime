@@ -1,0 +1,15 @@
+{
+  "name": "open-agent-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=26.14.0 <27" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/runtime/*.test.mjs",
+    "test:skills": "python -m unittest discover -s tests -v",
+    "validate:skills": "python tools/validate_skills.py examples/skills",
+    "check": "npm run typecheck && npm test && npm run test:skills && npm run validate:skills"
+  },
+  "devDependencies": { "typescript": "7.0.2" }
+}

@@ -1,30 +1,35 @@
 # Skill Package Contract
 
-This directory records the repository's compatibility requirements for portable skill packages.
-
-## Initial format
-
 Use the public Agent Skills format:
 
-```text
-skill-name/
-├── SKILL.md          # Required YAML frontmatter + Markdown instructions
-├── scripts/          # Optional executable helpers
-├── references/       # Optional supporting documentation
-└── assets/           # Optional templates and static resources
-```
+    skill-name/
+    ├── SKILL.md
+    ├── scripts/
+    ├── references/
+    └── assets/
 
-The minimum required frontmatter fields are `name` and `description`. The `name` must be a valid skill identifier and match the containing directory. The description must explain the skill's function and activation context.
+The minimum required frontmatter fields are name and description. Name must be a valid skill identifier and match the containing directory. Description must explain the skill's function and activation context.
 
-## Repository-specific requirements
+## Supported metadata
 
-- Skills must not claim permissions. Runtime policy remains authoritative.
-- Scripts are untrusted code and require a supported isolation backend before execution.
-- Skill metadata and package contents must be validated before activation.
-- References and assets are loaded only when needed.
-- Package provenance and integrity should be recorded when a registry or installer is introduced.
-- Skills must include positive and negative activation tests as soon as the test harness is implemented.
+- license: optional non-empty string.
+- compatibility: optional non-empty string with a maximum length of 500 characters.
+- metadata: optional string-to-string mapping.
+- allowed-tools: optional space-delimited string. It is experimental and is not an authorization mechanism.
 
-## Compatibility source
+Unknown metadata keys remain available for forward compatibility. The runtime must never interpret unknown metadata as permission.
 
-The canonical external specification is <https://agentskills.io/specification>. This repository may add stricter local checks but must not silently change the public format.
+## Package rules
+
+- scripts/, references/, and assets/ are standard optional directories.
+- Additional resource directories are allowed; the format is not a closed directory allowlist.
+- Package paths must not escape the package root.
+- Symbolic links are rejected by the repository validator.
+- Case-insensitive path collisions are rejected throughout the package.
+- Skills do not grant permissions. Runtime policy remains authoritative.
+- Scripts are untrusted code and require an isolation backend before execution.
+- References and assets should be loaded only when needed.
+- Record provenance and integrity when a registry or installer is introduced.
+- This repository enforces a 500-line SKILL.md limit as a local maintainability rule.
+
+Canonical compatibility source: https://agentskills.io/specification
