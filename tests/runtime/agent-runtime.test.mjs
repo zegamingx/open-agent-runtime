@@ -149,3 +149,56 @@ test("preserves content-filter and incomplete provider finish reasons", async ()
   const incomplete = await incompleteRuntime.run({ userId: "user-1", input: "incomplete request" });
   assert.equal(incomplete.finishReason, "incomplete");
 });
+
+
+test("classifies journal write failures separately from provider failures", async () => {
+  const persisted = new InMemoryEventJournal();
+  const journalFailure = new Error("sqlite disk full");
+  const journal = {
+    async append(event) {
+      if (event.type === "run.completed") throw journalFailure;
+      return persisted.append(event);
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider: createProvider({ text: "completed response", finishReason: "stop" }),
+    journal,
+  });
+
+  await assert.rejects(
+    runtime.run({ userId: "user-1", input: "complete a run" }),
+    (error) => error.code === "JOURNAL_FAILURE" && error.cause === journalFailure,
+  );
+  assert.deepEqual(
+    persisted.snapshot().map((event) => event.type),
+    ["run.started", "provider.requested", "provider.responded", "run.failed"],
+  );
+  assert.equal(persisted.snapshot().at(-1).data.failureCode, "JOURNAL_FAILURE");
+});
+
+test("preserves provider and terminal-journal errors when both fail", async () => {
+  const providerFailure = new Error("provider unavailable");
+  const journalFailure = new Error("cannot persist run.failed");
+  const persisted = new InMemoryEventJournal();
+  const journal = {
+    async append(event) {
+      if (event.type === "run.failed") throw journalFailure;
+      return persisted.append(event);
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider: createProvider(undefined, { error: providerFailure }),
+    journal,
+  });
+
+  await assert.rejects(
+    runtime.run({ userId: "user-1", input: "trigger provider failure" }),
+    (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors[0], providerFailure);
+      assert.equal(error.errors[1].code, "JOURNAL_FAILURE");
+      assert.equal(error.errors[1].cause, journalFailure);
+      return true;
+    },
+  );
+});
