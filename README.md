@@ -57,6 +57,10 @@ Run the skill tooling:
 
 See docs/decisions/0007-typescript-runtime.md for the language decision and trade-offs.
 
+## Delivery workflow
+
+Until M9 is complete, validated milestone work lands directly on `main` after CI and review. Interim pull requests are not used; the integration pull request is reserved for the completed M9 milestone.
+
 ## Runtime development
 
 Install the exact-pinned TypeScript compiler dependency with npm, then run:
