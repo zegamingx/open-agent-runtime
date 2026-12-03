@@ -266,3 +266,50 @@ test("requires a private database path and a strong external event key", () => {
   }), /at least 32 bytes/);
   rmSync(directory, { recursive: true, force: true });
 });
+
+test("integrates with AgentRuntime and persists lifecycle metadata without conversation content", async () => {
+  const { AgentRuntime } = await import("../../src/runtime/agent-runtime.ts");
+  const directory = createDirectory();
+  const eventKey = createEventKey();
+  const journal = openJournal(directory, eventKey);
+  let generatedId = 0;
+  let clock = 1_900_000_000_000;
+  const provider = {
+    id: "test-provider",
+    async generate() {
+      return {
+        text: "private model response",
+        finishReason: "stop",
+        model: "test-model",
+      };
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider,
+    journal,
+    createId: () => "runtime-id-" + String(++generatedId),
+    now: () => clock++,
+  });
+
+  const result = await runtime.run({
+    userId: "user-001",
+    input: "private prompt text",
+  });
+  journal.close();
+
+  const reopened = openJournal(directory, eventKey);
+  const events = reopened.readSessionEvents(result.sessionId);
+  assert.deepEqual(events.map((event) => event.type), [
+    "run.started",
+    "provider.requested",
+    "provider.responded",
+    "run.completed",
+  ]);
+  assert.equal(reopened.getSession(result.sessionId).status, "completed");
+  const persisted = JSON.stringify(events);
+  assert.equal(persisted.includes("private prompt text"), false);
+  assert.equal(persisted.includes("private model response"), false);
+  assert.equal(persisted.includes("test-model"), false);
+  reopened.close();
+  rmSync(directory, { recursive: true, force: true });
+});
