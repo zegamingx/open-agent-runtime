@@ -1,4 +1,3 @@
-[SKILL.md](https://github.com/user-attachments/files/35771484/SKILL.md)
 ---
 name: code-review
 description: Review a proposed code change for correctness, regressions, security issues, maintainability, and test coverage. Use when a user requests a pull request or diff review.
