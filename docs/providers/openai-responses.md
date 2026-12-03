@@ -31,9 +31,11 @@ References:
 - incomplete_details.reason=content_filter maps to content-filter.
 - Other incomplete responses map to incomplete.
 - function_call items are parsed as JSON and returned only as untrusted tool proposals.
+- Host-registered function definitions are sent only when the runtime supplies ToolExecutor-backed tool metadata. The provider receives public function names, descriptions, and JSON Schemas, not handlers or policy capabilities.
+- For stateless continuation, the adapter replays complete prior response output items (including reasoning items) and appends function_call_output items correlated by call_id. This preserves required context when store is false.
 
-The current AgentRuntime rejects tool proposals because the verified executor and operating-system sandbox are not yet available. This adapter never executes a tool.
+The adapter never executes a tool. AgentRuntime may pass proposals to a host-supplied ToolExecutor, which performs strict schema validation, policy authorization, approval consumption, and metadata audit before trusted host-handler dispatch. ToolExecutor is not an operating-system sandbox; process, script, hook, or MCP-server handlers must delegate to a supported sandbox backend. Without an executor, the runtime fails closed.
 
 ## Verification
 
-The adapter is tested with deterministic mocked fetch responses. No live API request or real API key is used in CI. A live integration test with a maintainer-supplied credential and selected model remains an opt-in validation step.
+The adapter is tested with deterministic mocked fetch responses, including stateless function_call/function_call_output continuation. No live API request or real API key is used in CI. A live integration test with a maintainer-supplied credential and selected model remains an opt-in validation step.

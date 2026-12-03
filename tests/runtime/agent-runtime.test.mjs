@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AgentRuntime, InMemoryEventJournal, ToolExecutionUnavailableError } from "../../src/index.ts";
+import {
+  AgentRuntime, ApprovalLedger, InMemoryEventJournal, InMemoryToolAuditLog,
+  PolicyEngine, ToolExecutionUnavailableError, ToolExecutor, ToolRegistry,
+} from "../../src/index.ts";
 
 function createProvider(response, options = {}) {
   return {
@@ -201,4 +204,189 @@ test("preserves provider and terminal-journal errors when both fail", async () =
       return true;
     },
   );
+});
+
+
+test("executes registered tools sequentially and continues with correlated results", async () => {
+  const requests = [];
+  let handlerCalls = 0;
+  const provider = {
+    id: "test-provider",
+    async generate(request) {
+      requests.push(request);
+      if (requests.length === 1) return {
+        text: "", finishReason: "tool-calls",
+        toolCalls: [{ id: "call-sum-01", toolId: "math.sum", action: "call", arguments: { left: 2, right: 3 } }],
+      };
+      const toolMessage = request.messages.find((message) => message.role === "tool");
+      assert.ok(toolMessage);
+      assert.equal(toolMessage.toolCallId, "call-sum-01");
+      assert.deepEqual(JSON.parse(toolMessage.content), { status: "executed", code: "TOOL_EXECUTED", result: 5 });
+      return { text: "The sum is 5.", finishReason: "stop" };
+    },
+  };
+  const registry = new ToolRegistry([{
+    toolId: "math.sum", action: "call", capability: "read", description: "Add two non-negative integers.",
+    inputSchema: {
+      type: "object", properties: { left: { type: "integer", minimum: 0 }, right: { type: "integer", minimum: 0 } },
+      required: ["left", "right"], additionalProperties: false,
+    },
+    handler(parameters) { handlerCalls += 1; return parameters.left + parameters.right; },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{ toolId: "math.sum", action: "call", capability: "read", risk: "routine" }], new ApprovalLedger()),
+    registry, audit: new InMemoryToolAuditLog(), now: () => 1_800_000_000_010,
+  });
+  const { runtime, journal } = createRuntime(provider, { toolExecutor: executor });
+  const result = await runtime.run({ userId: "user-1", input: "Add 2 and 3." });
+  assert.equal(result.text, "The sum is 5.");
+  assert.equal(result.providerTurns, 2);
+  assert.equal(handlerCalls, 1);
+  assert.deepEqual(result.toolExecutions, [{
+    toolCallId: "call-sum-01", toolId: "math.sum", action: "call", status: "executed", code: "TOOL_EXECUTED",
+  }]);
+  assert.equal(requests[0].tools[0].name, "oar_tool_1");
+  assert.equal(requests[0].tools[0].toolId, "math.sum");
+  assert.ok(Object.isFrozen(requests[0].tools[0].parameters));
+  assert.ok(Object.isFrozen(requests[0].tools[0].parameters["properties"]));
+  assert.equal(result.messages.at(-1).providerContinuation, undefined);
+  assert.deepEqual(journal.snapshot().map((event) => event.type), [
+    "run.started", "provider.requested", "provider.responded",
+    "provider.requested", "provider.responded", "run.completed",
+  ]);
+});
+
+test("sensitive calls require an existing host-issued parameter-bound approval", async () => {
+  const now = 1_800_000_000_000;
+  const approvals = new ApprovalLedger();
+  const approvalId = await approvals.issue({
+    requestId: "host-issued-review", userId: "user-1", agentId: "agent-test",
+    toolId: "calendar.event", action: "create", capability: "write-sensitive",
+    parameters: { title: "Architecture review" },
+  }, now + 60_000, now + 1);
+  let handlerCalls = 0;
+  let resolverCalls = 0;
+  const provider = {
+    id: "test-provider",
+    async generate(request) {
+      if (request.messages.some((message) => message.role === "tool")) return { text: "Created.", finishReason: "stop" };
+      return {
+        text: "", finishReason: "tool-calls",
+        toolCalls: [{ id: "call-event-01", toolId: "calendar.event", action: "create", arguments: { title: "Architecture review" } }],
+      };
+    },
+  };
+  const registry = new ToolRegistry([{
+    toolId: "calendar.event", action: "create", capability: "write-sensitive",
+    inputSchema: {
+      type: "object", properties: { title: { type: "string", minLength: 1 } },
+      required: ["title"], additionalProperties: false,
+    },
+    handler() { handlerCalls += 1; return { created: true }; },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{
+      toolId: "calendar.event", action: "create", capability: "write-sensitive", risk: "sensitive",
+    }], approvals),
+    registry, audit: new InMemoryToolAuditLog(), now: () => now + 2,
+  });
+  const { runtime } = createRuntime(provider, {
+    toolExecutor: executor, now: () => now + 1,
+    resolveApprovalId: async ({ sessionId, userId, agentId, toolCall }) => {
+      resolverCalls += 1;
+      assert.equal(sessionId, "id-1");
+      assert.equal(userId, "user-1");
+      assert.equal(agentId, "agent-test");
+      assert.ok(Object.isFrozen(toolCall.arguments));
+      return approvalId;
+    },
+  });
+  const result = await runtime.run({ userId: "user-1", input: "Create the review event." });
+  assert.equal(result.text, "Created.");
+  assert.equal(resolverCalls, 1);
+  assert.equal(handlerCalls, 1);
+  assert.equal(result.toolExecutions[0].status, "executed");
+});
+
+test("enforces the aggregate tool-call budget before dispatch", async () => {
+  let handlerCalls = 0;
+  const provider = createProvider({
+    text: "", finishReason: "tool-calls",
+    toolCalls: [
+      { id: "call-budget-1", toolId: "math.sum", action: "call", arguments: { left: 1, right: 2 } },
+      { id: "call-budget-2", toolId: "math.sum", action: "call", arguments: { left: 3, right: 4 } },
+    ],
+  });
+  const registry = new ToolRegistry([{
+    toolId: "math.sum", action: "call", capability: "read",
+    inputSchema: {
+      type: "object", properties: { left: { type: "integer" }, right: { type: "integer" } },
+      required: ["left", "right"], additionalProperties: false,
+    },
+    handler() { handlerCalls += 1; return 3; },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{ toolId: "math.sum", action: "call", capability: "read", risk: "routine" }], new ApprovalLedger()),
+    registry, audit: new InMemoryToolAuditLog(),
+  });
+  const { runtime, journal } = createRuntime(provider, { toolExecutor: executor, maxToolCalls: 1 });
+  await assert.rejects(runtime.run({ userId: "user-1", input: "Run two calls." }), (error) => error.code === "TOOL_CALL_LIMIT_EXCEEDED");
+  assert.equal(handlerCalls, 0);
+  assert.equal(journal.snapshot().at(-1).data.failureCode, "TOOL_CALL_LIMIT_EXCEEDED");
+});
+
+test("does not ask the provider to retry uncertain tool side effects", async () => {
+  let providerCalls = 0;
+  const provider = {
+    id: "test-provider",
+    async generate() {
+      providerCalls += 1;
+      return {
+        text: "", finishReason: "tool-calls",
+        toolCalls: [{ id: "call-uncertain-1", toolId: "host.write", action: "commit", arguments: { value: "change" } }],
+      };
+    },
+  };
+  const registry = new ToolRegistry([{
+    toolId: "host.write", action: "commit", capability: "write-nonsensitive",
+    inputSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false },
+    handler() { throw new Error("private handler details"); },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{ toolId: "host.write", action: "commit", capability: "write-nonsensitive", risk: "routine" }], new ApprovalLedger()),
+    registry, audit: new InMemoryToolAuditLog(),
+  });
+  const { runtime, journal } = createRuntime(provider, { toolExecutor: executor });
+  await assert.rejects(
+    runtime.run({ userId: "user-1", input: "Write a value." }),
+    (error) => error.code === "TOOL_EXECUTION_FAILED" && !error.message.includes("private handler details"),
+  );
+  assert.equal(providerCalls, 1);
+  assert.equal(journal.snapshot().at(-1).data.failureCode, "TOOL_EXECUTION_FAILED");
+});
+
+test("rejects reused provider tool-call IDs within a run", async () => {
+  let providerCalls = 0;
+  const provider = {
+    id: "test-provider",
+    async generate() {
+      providerCalls += 1;
+      return {
+        text: "", finishReason: "tool-calls",
+        toolCalls: [{ id: "call-reused", toolId: "math.sum", action: "call", arguments: { left: providerCalls, right: 1 } }],
+      };
+    },
+  };
+  const registry = new ToolRegistry([{
+    toolId: "math.sum", action: "call", capability: "read",
+    inputSchema: { type: "object", properties: { left: { type: "integer" }, right: { type: "integer" } }, required: ["left", "right"], additionalProperties: false },
+    handler: () => 2,
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{ toolId: "math.sum", action: "call", capability: "read", risk: "routine" }], new ApprovalLedger()),
+    registry, audit: new InMemoryToolAuditLog(),
+  });
+  const { runtime } = createRuntime(provider, { toolExecutor: executor });
+  await assert.rejects(runtime.run({ userId: "user-1", input: "Do sums." }), (error) => error.code === "PROVIDER_PROTOCOL_ERROR");
+  assert.equal(providerCalls, 2);
 });

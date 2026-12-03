@@ -86,6 +86,11 @@ const FAILURE_CODES = new Set([
   "OUTPUT_LIMIT_EXCEEDED",
   "TOOL_EXECUTION_NOT_AVAILABLE",
   "JOURNAL_FAILURE",
+  "CONTEXT_LIMIT_EXCEEDED",
+  "PROVIDER_TURN_LIMIT_EXCEEDED",
+  "TOOL_CALL_LIMIT_EXCEEDED",
+  "TOOL_EXECUTION_FAILED",
+  "APPROVAL_RESOLUTION_FAILED",
 ]);
 const FINISH_REASONS = new Set([
   "stop",
@@ -97,7 +102,7 @@ const FINISH_REASONS = new Set([
 const ALLOWED_TRANSITIONS: Readonly<Record<RuntimeEventType, readonly RuntimeEventType[]>> = {
   "run.started": ["provider.requested", "run.failed"],
   "provider.requested": ["provider.responded", "run.failed"],
-  "provider.responded": ["run.completed", "run.failed"],
+  "provider.responded": ["provider.requested", "run.completed", "run.failed"],
   "run.completed": [],
   "run.failed": [],
 };

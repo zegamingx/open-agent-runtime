@@ -4,6 +4,7 @@ import {
   type ValidateFunction,
 } from "ajv";
 import type { Capability, JsonValue } from "../../core/security/policy.ts";
+import type { ProviderToolDefinition } from "../../providers/provider.ts";
 
 export interface ToolHandlerContext {
   readonly requestId: string;
@@ -23,6 +24,7 @@ export interface ToolRegistration {
   readonly action: string;
   readonly capability: Capability;
   readonly inputSchema: Schema;
+  readonly description?: string;
   readonly handler: ToolHandler;
 }
 
@@ -31,10 +33,21 @@ export interface RegisteredTool {
   readonly action: string;
   readonly capability: Capability;
   readonly validate: ValidateFunction<unknown>;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly providerToolName: string;
+  readonly description: string;
   readonly handler: ToolHandler;
 }
 
 const IDENTIFIER_PATTERN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
+
+function freezeJsonTree<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) freezeJsonTree(child);
+    Object.freeze(value);
+  }
+  return value;
+}
 
 function validateIdentifier(value: string, label: string): void {
   if (
@@ -87,6 +100,11 @@ export class ToolRegistry {
         );
       }
 
+      const description = registration.description ?? (registration.toolId + " " + registration.action);
+      if (typeof description !== "string" || description.trim().length === 0 || description.length > 1_024) {
+        throw new TypeError("Tool description must be a non-empty string of at most 1024 characters");
+      }
+
       // Tool definitions are trusted host configuration, never model data.
       const encodedSchema = JSON.stringify(registration.inputSchema);
       if (encodedSchema === undefined) {
@@ -107,6 +125,7 @@ export class ToolRegistry {
       }
 
       const validate = this.#validator.compile(schemaSnapshot);
+      freezeJsonTree(schemaSnapshot);
       this.#tools.set(
         key,
         Object.freeze({
@@ -114,6 +133,9 @@ export class ToolRegistry {
           action: registration.action,
           capability: registration.capability,
           validate,
+          inputSchema: schemaSnapshot as unknown as Readonly<Record<string, unknown>>,
+          providerToolName: "oar_tool_" + String(this.#tools.size + 1),
+          description,
           handler: registration.handler,
         }),
       );
@@ -122,5 +144,16 @@ export class ToolRegistry {
 
   get(toolId: string, action: string): RegisteredTool | undefined {
     return this.#tools.get(JSON.stringify([toolId, action]));
+  }
+
+  /** Returns immutable host-registered schemas without exposing handlers or policy. */
+  providerTools(): readonly ProviderToolDefinition[] {
+    return Object.freeze([...this.#tools.values()].map((tool) => Object.freeze({
+      name: tool.providerToolName,
+      toolId: tool.toolId,
+      action: tool.action,
+      description: tool.description,
+      parameters: tool.inputSchema,
+    })));
   }
 }

@@ -2,7 +2,10 @@ import type {
   ModelProvider,
   ProviderRequest,
   ProviderResponse,
+  ProviderContinuation,
+  ProviderJsonValue,
   ProposedToolCall,
+  ProviderToolDefinition,
 } from "../provider.ts";
 
 export interface OpenAIResponsesProviderOptions {
@@ -63,6 +66,7 @@ function parseResponse(
   payload: unknown,
   defaultModel: string,
   requestId: string | undefined,
+  tools: readonly ProviderToolDefinition[] | undefined,
 ): ProviderResponse {
   const root = asRecord(payload);
   if (root === undefined) {
@@ -82,6 +86,7 @@ function parseResponse(
 
   const textParts: string[] = [];
   const toolCalls: ProposedToolCall[] = [];
+  const toolsByName = new Map((tools ?? []).map((tool) => [tool.name, tool]));
   for (const rawItem of root["output"]) {
     const item = asRecord(rawItem);
     if (item === undefined) continue;
@@ -99,7 +104,7 @@ function parseResponse(
         }
       }
     } else if (item["type"] === "function_call") {
-      const callId = readString(item["call_id"]) ?? readString(item["id"]);
+      const callId = readString(item["call_id"]);
       const name = readString(item["name"]);
       const argumentsText = readString(item["arguments"]);
       if (callId === undefined || name === undefined || argumentsText === undefined) {
@@ -122,10 +127,12 @@ function parseResponse(
         throw new OpenAIResponsesProviderError("Responses API function-call arguments must be a JSON object");
       }
 
+      if (callId.length > 64) throw new OpenAIResponsesProviderError("Responses API returned an oversized function call ID");
+      const registeredTool = toolsByName.get(name);
       toolCalls.push({
         id: callId,
-        toolId: name,
-        action: "call",
+        toolId: registeredTool?.toolId ?? name,
+        action: registeredTool?.action ?? "call",
         arguments: parsedArguments,
       });
     }
@@ -150,12 +157,17 @@ function parseResponse(
           ? "content-filter"
           : "incomplete";
 
+  const continuation: ProviderContinuation = Object.freeze({
+    providerId: "openai-responses",
+    items: root["output"] as unknown as ProviderJsonValue[],
+  });
   return Object.freeze({
     text: outputText,
     finishReason,
     ...(toolCalls.length === 0 ? {} : { toolCalls: Object.freeze(toolCalls) }),
     ...(requestId === undefined ? {} : { providerRequestId: requestId }),
     model: readString(root["model"]) ?? defaultModel,
+    providerContinuation: continuation,
   });
 }
 
@@ -212,13 +224,41 @@ export class OpenAIResponsesProvider implements ModelProvider {
     const requestSignal = signal === undefined
       ? timeoutSignal
       : AbortSignal.any([signal, timeoutSignal]);
+    const toolsByIdentity = new Map(
+      (request.tools ?? []).map((tool) => [JSON.stringify([tool.toolId, tool.action]), tool.name]),
+    );
+    const input = request.messages.flatMap((message) => {
+      if (message.role === "tool") {
+        if (typeof message.toolCallId !== "string" || message.toolCallId.trim().length === 0) {
+          throw new TypeError("tool messages must include a non-empty toolCallId");
+        }
+        return [{ type: "function_call_output", call_id: message.toolCallId, output: message.content }];
+      }
+      if (message.role === "assistant" && message.providerContinuation?.providerId === this.id) {
+        return [...message.providerContinuation.items];
+      }
+      if (message.role === "assistant" && message.toolCalls !== undefined) {
+        const items: Record<string, unknown>[] = [];
+        if (message.content.length > 0) items.push({ role: "assistant", content: message.content });
+        for (const call of message.toolCalls) items.push({
+          type: "function_call", call_id: call.id,
+          name: toolsByIdentity.get(JSON.stringify([call.toolId, call.action])) ?? call.toolId,
+          arguments: JSON.stringify(call.arguments),
+        });
+        return items;
+      }
+      return [{ role: message.role, content: message.content }];
+    });
     const body = {
       model: this.#model,
-      input: request.messages.map((message) => ({
-        role: message.role,
-        content: message.content,
-      })),
+      input,
       store: this.#storeResponses,
+      ...(request.tools === undefined || request.tools.length === 0 ? {} : {
+        tools: request.tools.map((tool) => ({
+          type: "function", name: tool.name, description: tool.description,
+          parameters: tool.parameters, strict: false,
+        })),
+      }),
       ...(request.maxOutputTokens === undefined ? {} : { max_output_tokens: request.maxOutputTokens }),
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
     };
@@ -261,6 +301,6 @@ export class OpenAIResponsesProvider implements ModelProvider {
         cause: error,
       });
     }
-    return parseResponse(payload, this.#model, requestId);
+    return parseResponse(payload, this.#model, requestId, request.tools);
   }
 }

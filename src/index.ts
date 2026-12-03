@@ -15,6 +15,8 @@ export {
 export {
   AgentRuntime,
   type AgentRuntimeOptions,
+  type AgentApprovalResolver,
+  type AgentToolApprovalRequest,
 } from "./runtime/agent-runtime.ts";
 export {
   AgentRuntimeError,
@@ -22,6 +24,7 @@ export {
   ToolExecutionUnavailableError,
   type AgentRunRequest,
   type AgentRunResult,
+  type AgentToolExecutionSummary,
   type RuntimeFailureCode,
 } from "./runtime/contracts.ts";
 export {
@@ -38,6 +41,9 @@ export type {
   ProviderRequest,
   ProviderResponse,
   ProposedToolCall,
+  ProviderContinuation,
+  ProviderJsonValue,
+  ProviderToolDefinition,
 } from "./providers/provider.ts";
 export {
   OpenAIResponsesProvider,

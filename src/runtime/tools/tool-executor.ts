@@ -10,6 +10,7 @@ import type {
   ToolHandlerContext,
   ToolRegistry,
 } from "./tool-registry.ts";
+import type { ProviderToolDefinition } from "../../providers/provider.ts";
 
 export interface ToolInvocationRequest {
   readonly requestId: string;
@@ -132,6 +133,11 @@ export class ToolExecutor {
     ) {
       throw new RangeError("maxResultBytes must be a positive safe integer");
     }
+  }
+
+  /** Returns provider-visible definitions from the host-owned registry. */
+  providerTools(): readonly ProviderToolDefinition[] {
+    return this.#registry.providerTools();
   }
 
   async execute(request: ToolInvocationRequest): Promise<ToolExecutionResult> {

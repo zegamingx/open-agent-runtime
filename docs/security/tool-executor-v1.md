@@ -2,7 +2,7 @@
 
 ## Scope
 
-The ToolExecutor dispatches only trusted, in-process host handlers. Tool definitions and handlers are never loaded from model responses, skill packages, or remote registries. ToolExecutor itself does not start processes. A host handler that needs process execution must use a reviewed platform sandbox adapter such as LinuxBubblewrapSandbox; it must never call child_process directly.
+The ToolExecutor dispatches only trusted, in-process host handlers. Tool definitions and handlers are never loaded from model responses, skill packages, or remote registries. AgentRuntime may expose registry schemas to a provider, but provider-visible names are mapped back to host tool/action identities before dispatch. ToolExecutor itself does not start processes. A host handler that needs process execution must use a reviewed platform sandbox adapter such as LinuxBubblewrapSandbox; it must never call child_process directly.
 
 The ToolExecutor is not an operating-system sandbox. The LinuxBubblewrapSandbox adapter is the only current process-execution path and is Linux-only. Do not register a handler that shells out directly, executes an untrusted script on the host, or bypasses the host executable allowlist.
 
@@ -35,7 +35,10 @@ The policy engine independently registers the matching tool/action and capabilit
 - Handler errors and schema validation details are not copied into execution results or audit records.
 - InMemoryToolAuditLog is for tests/development only. SqliteRuntimeStore provides a durable metadata-only HMAC-chained audit sink; its external key and local backup-rollback limitation are documented in docs/security/sqlite-runtime-store-v1.md.
 - A normal host handler may access filesystem or network resources. Such handlers must be reviewed and scoped. The sandboxed command adapter limits a child process using Bubblewrap and cgroup-v2, but it is Linux-only and has documented residual risks.
-- Tool outputs are untrusted data and must be sanitized before re-entering model context.
+- Tool outputs are untrusted data. AgentRuntime serializes only bounded JSON results and status codes into tool messages; host handlers must still sanitize sensitive content before returning it.
+- Provider tool calls execute sequentially. The runtime bounds provider turns, calls per turn, total calls, argument bytes, context characters, and cumulative assistant output.
+- Approval references are resolved only through an optional host callback after the executor reports approval-required. The callback must verify authenticated approval and return an already-issued token; it must not authorize an action solely because the model proposed it.
+- If a handler or completion-audit failure leaves the side-effect outcome uncertain, the runtime stops and does not ask the provider to retry.
 
 ## Required follow-up before production
 

@@ -250,3 +250,58 @@ test("propagates caller cancellation instead of wrapping it as a provider failur
     (error) => error.name === "AbortError",
   );
 });
+
+
+test("replays complete Responses output items and correlates function_call_output", async () => {
+  let capturedBody;
+  const provider = new OpenAIResponsesProvider({
+    apiKey: "test-secret-key", model: "gpt-test",
+    fetcher: async (_url, init) => {
+      capturedBody = JSON.parse(init.body);
+      return createResponse(validPayload({
+        output: [{
+          type: "function_call", call_id: "call_02", name: "oar_tool_1",
+          arguments: JSON.stringify({ title: "Follow-up" }),
+        }],
+      }));
+    },
+  });
+  const toolDefinition = {
+    name: "oar_tool_1", toolId: "calendar.event", action: "create", description: "Create an event.",
+    parameters: {
+      type: "object", properties: { title: { type: "string" } },
+      required: ["title"], additionalProperties: false,
+    },
+  };
+  const priorItems = [
+    { type: "reasoning", id: "rs_01", summary: [{ type: "summary_text", text: "Call the host tool." }] },
+    { type: "function_call", call_id: "call_01", name: "oar_tool_1", arguments: JSON.stringify({ title: "Initial review" }) },
+  ];
+  const result = await provider.generate({
+    tools: [toolDefinition],
+    messages: [
+      { role: "system", content: "Use the registered tool." },
+      { role: "user", content: "Create an event." },
+      {
+        role: "assistant", content: "",
+        toolCalls: [{ id: "call_01", toolId: "calendar.event", action: "create", arguments: { title: "Initial review" } }],
+        providerContinuation: { providerId: "openai-responses", items: priorItems },
+      },
+      { role: "tool", toolCallId: "call_01", content: JSON.stringify({ status: "executed", code: "TOOL_EXECUTED" }) },
+    ],
+  });
+  assert.deepEqual(capturedBody.tools, [{
+    type: "function", name: "oar_tool_1", description: "Create an event.",
+    parameters: toolDefinition.parameters, strict: false,
+  }]);
+  assert.deepEqual(capturedBody.input, [
+    { role: "system", content: "Use the registered tool." },
+    { role: "user", content: "Create an event." },
+    ...priorItems,
+    { type: "function_call_output", call_id: "call_01", output: JSON.stringify({ status: "executed", code: "TOOL_EXECUTED" }) },
+  ]);
+  assert.equal(result.providerContinuation.providerId, "openai-responses");
+  assert.deepEqual(result.toolCalls, [{
+    id: "call_02", toolId: "calendar.event", action: "create", arguments: { title: "Follow-up" },
+  }]);
+});

@@ -454,3 +454,28 @@ test("persists JOURNAL_FAILURE as a distinct terminal session outcome", async ()
   journal.close();
   rmSync(directory, { recursive: true, force: true });
 });
+
+
+test("accepts repeated provider request/response cycles in one bounded session", async () => {
+  const directory = createDirectory();
+  const journal = openJournal(directory, createEventKey());
+  await journal.append(createEvent("run.started", { eventId: "event-loop-started" }));
+  await journal.append(createEvent("provider.requested", { eventId: "event-loop-request-1", data: { messageCount: 2 } }));
+  await journal.append(createEvent("provider.responded", {
+    eventId: "event-loop-response-1", data: { outputCharacters: 0, finishReason: "tool-calls", proposedToolCalls: 1 },
+  }));
+  await journal.append(createEvent("provider.requested", { eventId: "event-loop-request-2", data: { messageCount: 4 } }));
+  await journal.append(createEvent("provider.responded", {
+    eventId: "event-loop-response-2", data: { outputCharacters: 20, finishReason: "stop", proposedToolCalls: 0 },
+  }));
+  await journal.append(createEvent("run.completed", {
+    eventId: "event-loop-completed", data: { durationMs: 30, outputCharacters: 20 },
+  }));
+  assert.deepEqual(journal.readSessionEvents("session-001").map((event) => event.type), [
+    "run.started", "provider.requested", "provider.responded",
+    "provider.requested", "provider.responded", "run.completed",
+  ]);
+  assert.equal(journal.getSession("session-001").status, "completed");
+  journal.close();
+  rmSync(directory, { recursive: true, force: true });
+});
