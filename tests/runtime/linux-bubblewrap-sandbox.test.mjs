@@ -1,268 +1,127 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import Database from "better-sqlite3";
-import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { randomBytes } from "node:crypto";
 import {
-  ApprovalLedger,
-  PolicyEngine,
-} from "../../src/core/security/policy.ts";
-import {
-  AuditIntegrityError,
-  SqliteRuntimeStore,
-} from "../../src/runtime/storage/sqlite-runtime-store.ts";
+  buildBubblewrapArguments,
+  parseBubblewrapVersion,
+} from "../../src/sandbox/linux/bubblewrap-sandbox.ts";
 
-const now = 1_800_000_000_000;
-
-function createDirectory() {
-  return mkdtempSync(join(tmpdir(), "oar-sqlite-store-"));
-}
-
-function createKeys() {
-  return { approvalKey: randomBytes(32), auditKey: randomBytes(32) };
-}
-
-function createRequest(overrides = {}) {
-  return {
-    requestId: "request-001",
-    userId: "user-001",
-    agentId: "agent-planner",
-    toolId: "calendar.event",
-    action: "create",
-    capability: "write-sensitive",
-    parameters: {
-      title: "Architecture review",
-      guests: ["reviewer@example.test"],
-    },
-    ...overrides,
-  };
-}
-
-function openStore(directory, keys = createKeys()) {
-  const store = new SqliteRuntimeStore({
-    databasePath: join(directory, "runtime.sqlite"),
-    ...keys,
-  });
-  return { store, keys };
-}
-
-test("persists parameter-bound approvals across process-store restarts", async () => {
-  const directory = createDirectory();
-  const keys = createKeys();
-  const request = createRequest();
-  const first = openStore(directory, keys);
-  const approvalId = await first.store.issue(request, now + 60_000, now);
-  first.store.close();
-
-  const second = openStore(directory, keys);
-  const engine = new PolicyEngine([{
-    toolId: "calendar.event",
-    action: "create",
-    capability: "write-sensitive",
-    risk: "sensitive",
-  }], second.store);
-  const decision = await engine.authorize({ ...request, approvalId }, now + 1);
-  assert.equal(decision.effect, "allow");
-  assert.deepEqual(decision.authorizedAction?.parameters, request.parameters);
-
-  const replay = await engine.authorize({ ...request, approvalId }, now + 2);
-  assert.equal(replay.effect, "deny");
-  assert.equal(replay.code, "APPROVAL_ALREADY_USED");
-  second.store.close();
-  rmSync(directory, { recursive: true, force: true });
+test("parses Bubblewrap versions and fails on invalid output", () => {
+  assert.deepEqual(parseBubblewrapVersion("bubblewrap 0.13.2\n"), [0, 13, 2]);
+  assert.deepEqual(parseBubblewrapVersion("bubblewrap 1.0.0"), [1, 0, 0]);
+  assert.throws(() => parseBubblewrapVersion("unknown version"), /Unable to identify/);
 });
 
-test("atomic approval consumption allows only one of two independent SQLite connections", async () => {
-  const directory = createDirectory();
-  const keys = createKeys();
-  const first = openStore(directory, keys);
-  const second = openStore(directory, keys);
-  const request = createRequest();
-  const approvalId = await first.store.issue(request, now + 60_000, now);
+test("builds a restrictive rootfs with network and process namespace isolation", () => {
+  const args = buildBubblewrapArguments({
+    inputWorkspacePath: "/srv/oar/snapshots/task-001",
+    executable: "/usr/bin/python3.12",
+    arguments: ["-c", "print('isolated')"],
+    workspaceBytes: 64 * 1024 * 1024,
+    temporaryBytes: 8 * 1024 * 1024,
+  });
 
-  const results = await Promise.all([
-    first.store.consume(approvalId, request, now + 1),
-    second.store.consume(approvalId, request, now + 1),
+  assert.ok(args.includes("--unshare-user"));
+  assert.ok(args.includes("--unshare-pid"));
+  assert.ok(args.includes("--unshare-ipc"));
+  assert.ok(args.includes("--unshare-net"));
+  assert.ok(args.includes("--unshare-uts"));
+  assert.ok(args.includes("--unshare-cgroup"));
+  assert.ok(args.includes("--assert-userns-disabled"));
+  assert.ok(args.includes("--disable-userns"));
+  assert.ok(args.includes("--cap-drop"));
+  assert.ok(args.includes("ALL"));
+  assert.ok(args.includes("--new-session"));
+  assert.ok(args.includes("--die-with-parent"));
+  assert.ok(args.includes("--clearenv"));
+  assert.ok(args.includes("--proc"));
+  assert.ok(args.includes("--dev"));
+  assert.ok(args.includes("--ro-bind"));
+  assert.ok(args.includes("/srv/oar/snapshots/task-001"));
+  assert.ok(args.includes("/input"));
+  assert.equal(args.includes("--share-net"), false);
+});
+
+test("uses bounded writable tmpfs mounts and does not bind the host workspace writable", () => {
+  const args = buildBubblewrapArguments({
+    inputWorkspacePath: "/srv/oar/snapshots/task-002",
+    executable: "/usr/bin/node",
+    arguments: ["--version"],
+    workspaceBytes: 128 * 1024 * 1024,
+    temporaryBytes: 16 * 1024 * 1024,
+  });
+
+  const workspaceSizeIndex = args.indexOf(String(128 * 1024 * 1024));
+  assert.ok(workspaceSizeIndex >= 0);
+  assert.equal(args[workspaceSizeIndex + 1], "--tmpfs");
+  assert.equal(args[workspaceSizeIndex + 2], "/workspace");
+
+  const inputBindIndex = args.findIndex((value, index) =>
+    value === "--ro-bind" && args[index + 1] === "/srv/oar/snapshots/task-002",
+  );
+  assert.ok(inputBindIndex >= 0);
+  assert.equal(args[inputBindIndex + 2], "/input");
+  assert.equal(args.includes("--bind"), false);
+});
+
+test("clears the environment and provides only fixed safe environment variables", () => {
+  const args = buildBubblewrapArguments({
+    inputWorkspacePath: "/srv/oar/snapshots/task-003",
+    executable: "/usr/bin/node",
+    arguments: [],
+    workspaceBytes: 32 * 1024 * 1024,
+    temporaryBytes: 8 * 1024 * 1024,
+  });
+
+  const envStart = args.indexOf("--clearenv");
+  assert.ok(envStart >= 0);
+  assert.deepEqual(args.slice(envStart), [
+    "--clearenv",
+    "--setenv", "PATH", "/usr/bin:/bin",
+    "--setenv", "HOME", "/home/oar",
+    "--setenv", "LANG", "C",
+    "--setenv", "LC_ALL", "C",
+    "--setenv", "OAR_SANDBOX", "bubblewrap",
+    "/usr/bin/node",
   ]);
-  assert.equal(results.filter(result => result.ok).length, 1);
-  assert.equal(
-    results.filter(result => !result.ok && result.code === "APPROVAL_ALREADY_USED").length,
-    1,
-  );
-
-  first.store.close();
-  second.store.close();
-  rmSync(directory, { recursive: true, force: true });
 });
 
-test("rejects changed parameters and identity without consuming the approval", async () => {
-  const directory = createDirectory();
-  const { store } = openStore(directory);
-  const request = createRequest();
-  const approvalId = await store.issue(request, now + 60_000, now);
-
-  const wrongIdentity = await store.consume(approvalId, {
-    ...request,
-    userId: "other-user",
-  }, now + 1);
-  assert.equal(wrongIdentity.code, "APPROVAL_BINDING_MISMATCH");
-
-  const wrongParameters = await store.consume(approvalId, {
-    ...request,
-    parameters: { ...request.parameters, title: "Changed" },
-  }, now + 2);
-  assert.equal(wrongParameters.code, "APPROVAL_PARAMETERS_MISMATCH");
-
-  const correct = await store.consume(approvalId, request, now + 3);
-  assert.equal(correct.ok, true);
-  store.close();
-  rmSync(directory, { recursive: true, force: true });
-});
-
-test("persists metadata-only audit records and verifies the HMAC chain after restart", async () => {
-  const directory = createDirectory();
-  const keys = createKeys();
-  const first = openStore(directory, keys);
-  await first.store.append({
-    eventType: "tool.execution",
-    timestampMs: now,
-    requestId: "request-001",
-    userId: "user-001",
-    agentId: "agent-planner",
-    toolId: "documents.read",
-    action: "get",
-    status: "authorized",
-    code: "AUTHORIZED",
-    secretArgument: "must-not-be-persisted",
-  } as never);
-  first.store.close();
-
-  const second = openStore(directory, keys);
-  const events = second.store.readAuditEvents();
-  assert.equal(events.length, 1);
-  assert.equal(events[0].sequence, 1);
-  assert.equal(JSON.stringify(events).includes("must-not-be-persisted"), false);
-  second.store.verifyAuditIntegrity();
-  second.store.close();
-  rmSync(directory, { recursive: true, force: true });
-});
-
-test("detects tampering with a persisted audit event", async () => {
-  const directory = createDirectory();
-  const keys = createKeys();
-  const first = openStore(directory, keys);
-  await first.store.append({
-    eventType: "tool.execution",
-    timestampMs: now,
-    requestId: "request-001",
-    userId: "user-001",
-    agentId: "agent-planner",
-    toolId: "documents.read",
-    action: "get",
-    status: "executed",
-    code: "TOOL_EXECUTED",
+test("places the command and arguments after all namespace/mount policy flags", () => {
+  const args = buildBubblewrapArguments({
+    inputWorkspacePath: "/srv/oar/snapshots/task-004",
+    executable: "/usr/bin/git",
+    arguments: ["status", "--short"],
+    workspaceBytes: 32 * 1024 * 1024,
+    temporaryBytes: 8 * 1024 * 1024,
   });
-  first.store.close();
-
-  const database = new Database(join(directory, "runtime.sqlite"));
-  database.exec(
-    "DROP TRIGGER runtime_audit_no_update; " +
-    "UPDATE runtime_audit_events " +
-    "SET event_json = replace(event_json, 'TOOL_EXECUTED', 'TOOL_TAMPERED') " +
-    "WHERE sequence = 1;",
-  );
-  database.close();
-
-  assert.throws(() => openStore(directory, keys), AuditIntegrityError);
-  rmSync(directory, { recursive: true, force: true });
+  assert.deepEqual(args.slice(-3), ["/usr/bin/git", "status", "--short"]);
 });
 
-test("rejects a database opened with the wrong external audit key", async () => {
-  const directory = createDirectory();
-  const keys = createKeys();
-  const first = openStore(directory, keys);
-  await first.store.append({
-    eventType: "tool.execution",
-    timestampMs: now,
-    requestId: "request-001",
-    userId: "user-001",
-    agentId: "agent-planner",
-    toolId: "documents.read",
-    action: "get",
-    status: "executed",
-    code: "TOOL_EXECUTED",
+test("does not pass host credentials, home directories, or network sockets into the sandbox", () => {
+  const args = buildBubblewrapArguments({
+    inputWorkspacePath: "/srv/oar/snapshots/task-005",
+    executable: "/usr/bin/node",
+    arguments: [],
+    workspaceBytes: 32 * 1024 * 1024,
+    temporaryBytes: 8 * 1024 * 1024,
   });
-  first.store.close();
-
-  const wrongKeys = {
-    approvalKey: keys.approvalKey,
-    auditKey: randomBytes(32),
-  };
-  assert.throws(() => openStore(directory, wrongKeys), AuditIntegrityError);
-  rmSync(directory, { recursive: true, force: true });
+  const joined = args.join(" ");
+  assert.equal(joined.includes(process.env.HOME ?? "__no-home__"), false);
+  assert.equal(joined.includes("/run/user/"), false);
+  assert.equal(joined.includes("/var/run/"), false);
+  assert.equal(joined.includes("SSH_AUTH_SOCK"), false);
+  assert.equal(joined.includes("OPENAI_API_KEY"), false);
 });
 
-test("rejects weak, identical, or non-absolute key/database configuration", () => {
-  const directory = createDirectory();
-  const key = randomBytes(32);
-  assert.throws(() => new SqliteRuntimeStore({
-    databasePath: join(directory, "weak.sqlite"),
-    approvalKey: randomBytes(16),
-    auditKey: randomBytes(32),
-  }), /at least 32 bytes/);
-
-  assert.throws(() => new SqliteRuntimeStore({
-    databasePath: join(directory, "same.sqlite"),
-    approvalKey: key,
-    auditKey: key,
-  }), /must be distinct/);
-
-  assert.throws(() => new SqliteRuntimeStore({
-    databasePath: "relative.sqlite",
-    approvalKey: randomBytes(32),
-    auditKey: randomBytes(32),
-  }), /must be absolute/);
-  rmSync(directory, { recursive: true, force: true });
-});
-
-test("does not store approval tokens or raw parameter values in database tables", async () => {
-  const directory = createDirectory();
-  const { store } = openStore(directory);
-  const privateValue = "highly-private-approval-title";
-  const approvalId = await store.issue(
-    createRequest({ parameters: { title: privateValue } }),
-    now + 60_000,
-    now,
-  );
-  await store.append({
-    eventType: "tool.execution",
-    timestampMs: now,
-    requestId: "request-001",
-    userId: "user-001",
-    agentId: "agent-planner",
-    toolId: "calendar.event",
-    action: "create",
-    status: "authorized",
-    code: "AUTHORIZED",
+test("mounts the host executable filesystem read-only", () => {
+  const args = buildBubblewrapArguments({
+    inputWorkspacePath: "/srv/oar/snapshots/task-006",
+    executable: "/usr/bin/node",
+    arguments: [],
+    workspaceBytes: 32 * 1024 * 1024,
+    temporaryBytes: 8 * 1024 * 1024,
   });
-  store.close();
-
-  const databaseFile = readFileSync(join(directory, "runtime.sqlite"));
-  assert.equal(databaseFile.includes(Buffer.from(approvalId)), false);
-  assert.equal(databaseFile.includes(Buffer.from(privateValue)), false);
-  if (process.platform !== "win32") {
-    const mode = statSync(join(directory, "runtime.sqlite")).mode & 0o777;
-    assert.equal(mode & 0o077, 0);
-  }
-  rmSync(directory, { recursive: true, force: true });
-});
-
-test("in-memory approval ledger remains available for isolated unit tests", async () => {
-  const ledger = new ApprovalLedger();
-  const request = createRequest();
-  const approvalId = await ledger.issue(request, now + 60_000, now);
-  const result = await ledger.consume(approvalId, request, now + 1);
-  assert.equal(result.ok, true);
+  const roUsr = args.findIndex((value, index) =>
+    value === "--ro-bind" && args[index + 1] === "/usr" && args[index + 2] === "/usr",
+  );
+  assert.ok(roUsr >= 0);
 });

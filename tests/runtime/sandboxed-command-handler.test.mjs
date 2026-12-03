@@ -57,49 +57,39 @@ test("uses a host-fixed executable and resolves workspace through trusted host c
   });
 });
 
-test("does not allow the model to select executable, workspace path, environment, or sandbox flags", async () => {
-  let observed;
+test("rejects model-supplied executable, workspace path, environment, and sandbox flags", async () => {
+  let called = false;
   const handler = createSandboxedCommandHandler({
     executable: "/usr/bin/git",
     workspaceResolver: {
       resolveInputWorkspaceId: () => "host-snapshot",
     },
     sandbox: {
-      async run(invocation) {
-        observed = invocation;
-        return {
-          status: "completed",
-          exitCode: 0,
-          stdout: "",
-          stderr: "",
-          outputBytes: 0,
-          durationMs: 1,
-          requestId: invocation.requestId,
-        };
+      async run() {
+        called = true;
+        throw new Error("Sandbox must not be reached for extra model properties");
       },
     },
   });
 
-  await handler(
-    {
-      arguments: ["status"],
-      executable: "/bin/sh",
-      workspacePath: "/etc",
-      environment: { LD_PRELOAD: "/tmp/evil.so" },
-      bubblewrapArgs: ["--share-net"],
-    },
-    {
-      requestId: "request-02",
-      userId: "user-01",
-      agentId: "agent-01",
-    },
+  await assert.rejects(
+    handler(
+      {
+        arguments: ["status"],
+        executable: "/bin/sh",
+        workspacePath: "/etc",
+        environment: { LD_PRELOAD: "/tmp/evil.so" },
+        bubblewrapArgs: ["--share-net"],
+      },
+      {
+        requestId: "request-02",
+        userId: "user-01",
+        agentId: "agent-01",
+      },
+    ),
+    /unexpected properties/,
   );
-
-  assert.equal(observed.executable, "/usr/bin/git");
-  assert.equal(observed.inputWorkspaceId, "host-snapshot");
-  assert.deepEqual(observed.arguments, ["status"]);
-  assert.equal(Object.hasOwn(observed, "environment"), false);
-  assert.equal(Object.hasOwn(observed, "bubblewrapArgs"), false);
+  assert.equal(called, false);
 });
 
 test("rejects invalid arguments even when invoked outside Ajv", async () => {
