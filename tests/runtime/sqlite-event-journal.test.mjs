@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -294,9 +294,10 @@ test("integrates with AgentRuntime and persists lifecycle metadata without conve
     createId: () => "runtime-id-" + String(++generatedId),
     now: () => clock++,
   });
+  const runtimeUserId = "使用者 Nando@example.test";
 
   const result = await runtime.run({
-    userId: "user-001",
+    userId: runtimeUserId,
     input: "private prompt text",
   });
   journal.close();
@@ -310,10 +311,120 @@ test("integrates with AgentRuntime and persists lifecycle metadata without conve
     "run.completed",
   ]);
   assert.equal(reopened.getSession(result.sessionId).status, "completed");
+  assert.equal(reopened.getSession(result.sessionId).userId, runtimeUserId);
+  assert.equal(reopened.listSessions(runtimeUserId)[0].sessionId, result.sessionId);
   const persisted = JSON.stringify(events);
   assert.equal(persisted.includes("private prompt text"), false);
   assert.equal(persisted.includes("private model response"), false);
   assert.equal(persisted.includes("test-model"), false);
   reopened.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+
+test("captures Proxy-backed metadata values once and rejects event accessors without invoking them", async () => {
+  const directory = createDirectory();
+  const journal = openJournal(directory, createEventKey());
+  await journal.append(createEvent("run.started"));
+  await journal.append(createEvent("provider.requested", { eventId: "event-requested" }));
+
+  let finishReasonReads = 0;
+  const data = new Proxy({
+    outputCharacters: 8,
+    finishReason: "stop",
+    proposedToolCalls: 0,
+  }, {
+    get(target, property, receiver) {
+      if (property === "finishReason") {
+        finishReasonReads += 1;
+        return finishReasonReads === 1 ? "stop" : 42;
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  await journal.append(createEvent("provider.responded", {
+    eventId: "event-responded",
+    data,
+  }));
+  assert.equal(finishReasonReads, 0);
+  assert.equal(journal.readSessionEvents("session-001")[2].data.finishReason, "stop");
+
+  let typeReads = 0;
+  const accessorEvent = createEvent("run.started", { eventId: "event-accessor" });
+  Object.defineProperty(accessorEvent, "type", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      typeReads += 1;
+      return "run.started";
+    },
+  });
+  await assert.rejects(
+    journal.append(accessorEvent),
+    /enumerable data properties only/,
+  );
+  assert.equal(typeReads, 0);
+  journal.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("rejects additional write triggers before appending any event", async () => {
+  const directory = createDirectory();
+  const journal = openJournal(directory, createEventKey());
+  const database = new Database(join(directory, "events.sqlite"));
+  database.exec(
+    "CREATE TRIGGER unexpected_event_writer AFTER INSERT ON runtime_event_journal_events " +
+      "BEGIN UPDATE runtime_event_journal_head SET sequence = sequence + 100 WHERE singleton = 1; END;",
+  );
+  database.close();
+
+  await assert.rejects(
+    journal.append(createEvent("run.started")),
+    RuntimeEventIntegrityError,
+  );
+  journal.close();
+  const verification = openJournal(directory, journal.__testEventKey ?? createEventKey());
+  verification.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("does not recreate a missing head in an already initialized empty journal", () => {
+  const directory = createDirectory();
+  const eventKey = createEventKey();
+  const journal = openJournal(directory, eventKey);
+  journal.close();
+
+  const database = new Database(join(directory, "events.sqlite"));
+  database.prepare("DELETE FROM runtime_event_journal_head WHERE singleton = 1").run();
+  database.close();
+
+  assert.throws(
+    () => openJournal(directory, eventKey),
+    RuntimeEventIntegrityError,
+  );
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("rejects driver-normalized paths and invalid busy timeouts before filesystem changes", () => {
+  const directory = createDirectory();
+  const eventKey = createEventKey();
+  assert.throws(
+    () => new SqliteRuntimeEventJournal({
+      databasePath: join(directory, "trailing-space.sqlite "),
+      eventKey,
+    }),
+    /leading or trailing whitespace/,
+  );
+
+  const timeoutDirectory = join(directory, "invalid-timeout-parent");
+  assert.throws(
+    () => new SqliteRuntimeEventJournal({
+      databasePath: join(timeoutDirectory, "events.sqlite"),
+      eventKey,
+      busyTimeoutMs: 2_147_483_648,
+    }),
+    /2147483647/,
+  );
+  assert.equal(existsSync(timeoutDirectory), false);
   rmSync(directory, { recursive: true, force: true });
 });
