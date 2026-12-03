@@ -370,7 +370,8 @@ test("captures Proxy-backed metadata values once and rejects event accessors wit
 
 test("rejects additional write triggers before appending any event", async () => {
   const directory = createDirectory();
-  const journal = openJournal(directory, createEventKey());
+  const eventKey = createEventKey();
+  const journal = openJournal(directory, eventKey);
   const database = new Database(join(directory, "events.sqlite"));
   database.exec(
     "CREATE TRIGGER unexpected_event_writer AFTER INSERT ON runtime_event_journal_events " +
@@ -383,8 +384,16 @@ test("rejects additional write triggers before appending any event", async () =>
     RuntimeEventIntegrityError,
   );
   journal.close();
-  const verification = openJournal(directory, journal.__testEventKey ?? createEventKey());
-  verification.close();
+  const persisted = new Database(join(directory, "events.sqlite"));
+  const eventCount = persisted.prepare(
+    "SELECT COUNT(*) AS count FROM runtime_event_journal_events",
+  ).get().count;
+  const head = persisted.prepare(
+    "SELECT sequence FROM runtime_event_journal_head WHERE singleton = 1",
+  ).get();
+  persisted.close();
+  assert.equal(eventCount, 0);
+  assert.equal(head.sequence, 0);
   rmSync(directory, { recursive: true, force: true });
 });
 
