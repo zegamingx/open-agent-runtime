@@ -1,12 +1,18 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
   realpathSync,
+  rmSync,
+  writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildLinuxSeccompProfile } from "./seccomp-profile.ts";
 import type { Readable } from "node:stream";
 import { CgroupV2Manager, type CgroupV2Limits } from "./cgroup-v2.ts";
 
@@ -86,6 +92,56 @@ const LAUNCHER_PATH = fileURLToPath(new URL("./cgroup-launcher.mjs", import.meta
 const WORKSPACE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u;
 const MAX_ARGUMENT_COUNT = 128;
 const MAX_ARGUMENT_BYTES = 128 * 1024;
+const SECCOMP_PROFILE_FD = 4;
+
+interface SeccompProfileFile {
+  readonly fd: number;
+  close(): void;
+  remove(): void;
+}
+
+function createSeccompProfileFile(workspaceRoot: string): SeccompProfileFile {
+  const directory = mkdtempSync(join(workspaceRoot, ".oar-seccomp-"));
+  const profilePath = join(directory, "filter.bpf");
+  let fd: number | undefined;
+  try {
+    writeFileSync(profilePath, buildLinuxSeccompProfile(process.arch), {
+      flag: "wx",
+      mode: 0o600,
+    });
+    fd = openSync(profilePath, "r");
+  } catch (error) {
+    if (fd !== undefined) closeSync(fd);
+    rmSync(directory, { recursive: true, force: true });
+    throw new LinuxSandboxUnavailableError("Unable to prepare the seccomp profile", {
+      cause: error,
+    });
+  }
+  if (fd === undefined) {
+    rmSync(directory, { recursive: true, force: true });
+    throw new LinuxSandboxUnavailableError("Seccomp profile descriptor was not opened");
+  }
+
+  let descriptorOpen = true;
+  let removed = false;
+  return Object.freeze({
+    fd,
+    close(): void {
+      if (!descriptorOpen) return;
+      descriptorOpen = false;
+      closeSync(fd);
+    },
+    remove(): void {
+      if (removed) return;
+      removed = true;
+      if (descriptorOpen) {
+        descriptorOpen = false;
+        closeSync(fd);
+      }
+      rmSync(directory, { recursive: true, force: true });
+    },
+  });
+}
 
 function compareVersions(left: readonly number[], right: readonly number[]): number {
   for (let index = 0; index < 3; index += 1) {
@@ -220,7 +276,8 @@ function validateLimits(
  * Builds a new, empty rootfs using Bubblewrap. The host input snapshot is
  * mounted read-only at /input; /workspace and /tmp are bounded writable tmpfs.
  * No host home, socket, credential, process namespace, or network namespace is
- * shared into the sandbox.
+ * shared into the sandbox. An architecture-checked seccomp filter is loaded
+ * from a host-opened descriptor before the command is executed.
  */
 export function buildBubblewrapArguments(options: {
   readonly inputWorkspacePath: string;
@@ -242,6 +299,8 @@ export function buildBubblewrapArguments(options: {
     "--assert-userns-disabled",
     "--cap-drop",
     "ALL",
+    "--seccomp",
+    String(SECCOMP_PROFILE_FD),
     "--hostname",
     "oar-sandbox",
     "--umask",
@@ -386,6 +445,7 @@ export class LinuxBubblewrapSandbox {
         "--disable-userns",
         "--assert-userns-disabled",
         "--cap-drop",
+        "--seccomp",
         "--die-with-parent",
         "--new-session",
       ].every((feature) => help.stdout.includes(feature))
@@ -473,6 +533,14 @@ export class LinuxBubblewrapSandbox {
       cpuQuotaCores: this.#limits.cpuQuotaCores,
     });
     const cgroup = this.#cgroups.create(resourceLimits);
+    let seccompProfile: SeccompProfileFile;
+    try {
+      seccompProfile = createSeccompProfileFile(this.#workspaceRoot);
+    } catch (error) {
+      await cgroup.cleanup(this.#cgroupCleanupTimeoutMs).catch(() => undefined);
+      throw error;
+    }
+
     const processArguments = [
       "--cpu=" + String(this.#limits.maxCpuSeconds),
       "--fsize=" + String(this.#limits.maxFileBytes),
@@ -490,9 +558,11 @@ export class LinuxBubblewrapSandbox {
         cwd: "/",
         env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
         detached: true,
-        stdio: ["pipe", "pipe", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe", "pipe", seccompProfile.fd],
       });
+      seccompProfile.close();
     } catch (error) {
+      seccompProfile.remove();
       await cgroup.cleanup(this.#cgroupCleanupTimeoutMs).catch(() => undefined);
       throw new LinuxSandboxUnavailableError("Unable to launch the cgroup sandbox supervisor", {
         cause: error,
@@ -501,6 +571,7 @@ export class LinuxBubblewrapSandbox {
 
     const pid = child.pid;
     if (pid === undefined) {
+      seccompProfile.remove();
       await cgroup.cleanup(this.#cgroupCleanupTimeoutMs).catch(() => undefined);
       throw new LinuxSandboxUnavailableError("The sandbox supervisor did not receive a process ID");
     }
@@ -598,6 +669,7 @@ export class LinuxBubblewrapSandbox {
       clearTimeout(timeout);
       if (readyTimeout !== undefined) clearTimeout(readyTimeout);
       invocation.signal?.removeEventListener("abort", abortHandler);
+      seccompProfile.remove();
       await cgroup.cleanup(this.#cgroupCleanupTimeoutMs).catch(() => undefined);
       throw error;
     }
@@ -617,6 +689,12 @@ export class LinuxBubblewrapSandbox {
           await cgroup.cleanup(this.#cgroupCleanupTimeoutMs);
         } catch {
           finalStatus = "process-failed";
+        } finally {
+          try {
+            seccompProfile.remove();
+          } catch {
+            finalStatus = "process-failed";
+          }
         }
 
         resolve(Object.freeze({

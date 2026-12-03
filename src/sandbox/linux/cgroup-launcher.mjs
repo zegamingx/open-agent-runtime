@@ -40,7 +40,9 @@ const child = spawn(payload.command, payload.args, {
     LANG: "C",
     LC_ALL: "C",
   },
-  stdio: ["ignore", "inherit", "inherit"],
+  // FD 4 contains the compiled seccomp cBPF program. Preserve it through
+  // prlimit's exec so Bubblewrap can consume it with --seccomp 4.
+  stdio: ["ignore", "inherit", "inherit", "ignore", 4],
   detached: false,
 });
 

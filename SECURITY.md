@@ -47,4 +47,6 @@ LinuxBubblewrapSandbox accepts only host-allowlisted, root-owned executables and
 
 Construction requires Bubblewrap 0.12.0 or newer and a host-delegated cgroup-v2 subtree with cpu, memory, and pids controllers already enabled. The runtime does not alter global cgroup settings. If user namespaces, cgroup controllers, Bubblewrap flags, permissions, or other prerequisites are missing, sandbox construction or execution fails closed. It must never fall back to unsandboxed process execution.
 
+Every invocation also supplies an architecture-checked cBPF seccomp deny filter through Bubblewrap's `--seccomp` file-descriptor interface. The generated profile supports x86_64 and AArch64, rejects architecture mismatches and the x32 ABI, and denies selected kernel attack-surface syscalls (namespace/mount manipulation, ptrace/process-VM access, BPF, perf, keyring, module/kexec, userfaultfd, io_uring setup, and modern mount APIs). It is a denylist rather than a complete syscall allowlist; dedicated kernel-boundary integration verification remains required.
+
 This first release does not load a seccomp syscall filter and does not export generated files from its bounded temporary workspace. It is Linux-only. A remote monotonic audit checkpoint is still required to detect restoration of an older valid SQLite database backup.

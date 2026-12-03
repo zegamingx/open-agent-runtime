@@ -4,6 +4,7 @@ import {
   buildBubblewrapArguments,
   parseBubblewrapVersion,
 } from "../../src/sandbox/linux/bubblewrap-sandbox.ts";
+import { buildLinuxSeccompProfile } from "../../src/sandbox/linux/seccomp-profile.ts";
 
 test("parses Bubblewrap versions and fails on invalid output", () => {
   assert.deepEqual(parseBubblewrapVersion("bubblewrap 0.13.2\n"), [0, 13, 2]);
@@ -124,4 +125,57 @@ test("mounts the host executable filesystem read-only", () => {
     value === "--ro-bind" && args[index + 1] === "/usr" && args[index + 2] === "/usr",
   );
   assert.ok(roUsr >= 0);
+});
+
+test("attaches an architecture-checked seccomp filter to every Bubblewrap invocation", () => {
+  const args = buildBubblewrapArguments({
+    inputWorkspacePath: "/srv/oar/snapshots/task-seccomp",
+    executable: "/usr/bin/node",
+    arguments: ["--version"],
+    workspaceBytes: 32 * 1024 * 1024,
+    temporaryBytes: 8 * 1024 * 1024,
+  });
+  const seccompIndex = args.indexOf("--seccomp");
+  assert.ok(seccompIndex >= 0);
+  assert.equal(args[seccompIndex + 1], "4");
+});
+
+test("builds a valid little-endian x86_64 cBPF seccomp program", () => {
+  const profile = Buffer.from(buildLinuxSeccompProfile("x64"));
+  assert.equal(profile.byteLength % 8, 0);
+  const instructions = Array.from(
+    { length: profile.byteLength / 8 },
+    (_, index) => ({
+      code: profile.readUInt16LE(index * 8),
+      jumpIfTrue: profile.readUInt8(index * 8 + 2),
+      jumpIfFalse: profile.readUInt8(index * 8 + 3),
+      value: profile.readUInt32LE(index * 8 + 4),
+    }),
+  );
+  assert.deepEqual(instructions[0], {
+    code: 0x20, jumpIfTrue: 0, jumpIfFalse: 0, value: 4,
+  });
+  assert.deepEqual(instructions[1], {
+    code: 0x15, jumpIfTrue: 1, jumpIfFalse: 0, value: 0xc000003e,
+  });
+  assert.ok(instructions.some((instruction) =>
+    instruction.code === 0x45 && instruction.value === 0x40000000,
+  ));
+  assert.ok(instructions.some((instruction) =>
+    instruction.code === 0x15 && instruction.value === 321,
+  ));
+  assert.deepEqual(instructions.at(-1), {
+    code: 0x06, jumpIfTrue: 0, jumpIfFalse: 0, value: 0x7fff0000,
+  });
+});
+
+test("builds an AArch64 cBPF seccomp program and rejects unsupported ABIs", () => {
+  const profile = Buffer.from(buildLinuxSeccompProfile("arm64"));
+  assert.equal(profile.byteLength % 8, 0);
+  assert.equal(profile.readUInt32LE(12), 0xc00000b7);
+  assert.ok(Array.from(
+    { length: profile.byteLength / 8 },
+    (_, index) => profile.readUInt32LE(index * 8 + 4),
+  ).includes(280));
+  assert.throws(() => buildLinuxSeccompProfile("ia32"), /x86_64 and AArch64/);
 });

@@ -40,6 +40,12 @@ The host creates immutable input snapshots under a private owner-only workspace 
 
 The first version returns bounded UTF-8 stdout/stderr and metadata. It does not export files generated inside /workspace. Artifact extraction requires a separate validation and promotion design.
 
+## Seccomp syscall filtering
+
+Every Bubblewrap invocation receives a host-generated compiled cBPF program through an inherited, read-only file descriptor. The profile verifies the syscall audit architecture before evaluating syscall numbers, rejects x32 on x86_64, returns EPERM for the blocked syscall set, and allows other syscalls. The supported host ABIs are x86_64 and AArch64; unsupported architectures fail closed before the command is started.
+
+The deny set blocks namespace and mount manipulation, process inspection/injection, kernel module and kexec interfaces, BPF, perf events, keyring operations, userfaultfd, io_uring setup, and newer mount API entry points. This is an attack-surface reduction filter, not a syscall allowlist. It does not make arbitrary tool binaries safe, and the syscall set must be reviewed against the executable workload. The host profile is passed to Bubblewrap as a compiled array of native little-endian `sock_filter` records, matching the format required by `--seccomp FD`.
+
 ## Required host setup
 
 - Install Bubblewrap 0.12.0 or newer from a trusted OS package source.
@@ -50,7 +56,7 @@ The first version returns bounded UTF-8 stdout/stderr and metadata. It does not 
 
 ## Limitations and residual risk
 
-- No seccomp syscall filter is attached in v1; kernel attack-surface reduction remains follow-up work.
+- The seccomp profile is a deny filter rather than a complete per-executable allowlist.
 - There are no Windows or macOS sandbox backends.
 - The sandbox can still encounter kernel vulnerabilities; host kernel patching and least-privilege host service configuration remain required.
 - Host-root compromise and administrator modification of delegated cgroups/workspaces are outside this threat model.
