@@ -42,6 +42,10 @@ Current state: the default-deny policy engine returns immutable authorizedAction
 
 Exit criteria: unauthorized actions are blocked; sensitive actions require parameter-bound approval; isolation and resource limits are tested at the OS boundary; audit events are durable and redact secrets.
 
+## Delivery policy
+
+Until M9 is complete, validated work is committed directly to `main` after CI and review. Do not create interim pull requests; reserve the integration pull request for the completed M9 milestone.
+
 ## M3 — Minimal single-agent runtime
 
 - Implement session and task lifecycle.
@@ -51,7 +55,7 @@ Exit criteria: unauthorized actions are blocked; sensitive actions require param
 - Execute only through supported constrained adapters.
 - Support cancellation, bounded retries, and append-only event history.
 
-Current state: a provider-neutral single-turn runtime and optional OpenAI Responses adapter are implemented. The adapter uses Node's standard Fetch API, injects credentials from trusted host code, defaults storeResponses to false, requires HTTPS for remote endpoints, rejects redirects and credential-bearing URLs, applies request timeouts, and parses refusal, text, function-call, truncation, and content-filter results. Function calls remain untrusted proposals and are rejected by AgentRuntime. RuntimeEventJournal now has both an in-memory implementation and SqliteRuntimeEventJournal: a dedicated SQLite store with strict metadata allowlists, global sequencing, HMAC integrity, lifecycle validation, bounded pagination, and post-restart session inspection. It does not store conversation content or resume a provider response. The new event-journal test suite covers persistence, lifecycle, pagination, hidden/extra metadata, tampering, external key validation, and modification while open. A live provider test, bounded multi-turn lifecycle, durable conversation state, and runtime-to-ToolExecutor/sandbox integration remain open. The new journal tests require the pull-request CI run before being counted as passed.
+Current state: a provider-neutral single-turn runtime and optional OpenAI Responses adapter are implemented. The adapter uses Node's standard Fetch API, injects credentials from trusted host code, defaults storeResponses to false, requires HTTPS for remote endpoints, rejects redirects and credential-bearing URLs, applies request timeouts, and parses refusal, text, function-call, truncation, and content-filter results. Function calls remain untrusted proposals and are rejected by AgentRuntime. RuntimeEventJournal now has both an in-memory implementation and SqliteRuntimeEventJournal: a dedicated SQLite store with strict metadata allowlists, global sequencing, HMAC integrity, lifecycle validation, bounded pagination, and post-restart session inspection. It does not store conversation content or resume a provider response. The expanded event-journal and runtime error tests cover persistence, lifecycle, pagination, Unicode user IDs, hidden/accessor/Proxy metadata, tampering, unexpected triggers, missing heads, path and timeout validation, provider-error preservation, and journal failure classification. A live provider test, bounded multi-turn lifecycle, durable conversation state, and runtime-to-ToolExecutor/sandbox integration remain open. The latest review-fix CI run is pending.
 
 Exit criteria: a maintainer-credentialed integration run verifies at least one provider; a bounded multi-turn lifecycle and durable conversation/task state are implemented with safe cancellation and recovery; every side effect is connected to ToolExecutor, policy-gated, sandboxed where required, and auditable.
 
