@@ -556,7 +556,6 @@ export class AgentRuntime {
     };
 
     let pendingBatch = pendingCalls;
-    let retryInFlightProvider = task.phase === "awaiting-provider";
     try {
       while (true) {
         options.signal?.throwIfAborted();
@@ -643,8 +642,9 @@ export class AgentRuntime {
         }
 
         options.signal?.throwIfAborted();
-        if (!retryInFlightProvider) providerTurns += 1;
-        retryInFlightProvider = false;
+        // A provider retry is a real additional request and consumes the same
+        // bounded provider-turn budget as any other request.
+        providerTurns += 1;
         if (providerTurns > this.#maxProviderTurns) {
           throw new AgentRuntimeError("PROVIDER_TURN_LIMIT_EXCEEDED", "The recovered run reached its configured provider-turn limit.");
         }

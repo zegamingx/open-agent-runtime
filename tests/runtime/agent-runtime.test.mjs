@@ -225,7 +225,7 @@ test("resumes a provider-pending checkpoint after a process restart", async () =
   try {
     const result = await runtime.resumeTask(identity.conversationId, { userId: identity.userId });
     assert.equal(result.text, "Recovered from provider-pending.");
-    assert.equal(result.providerTurns, 1);
+    assert.equal(result.providerTurns, 2);
     assert.equal(providerCalls, 1);
   } finally {
     conversationStore.close();

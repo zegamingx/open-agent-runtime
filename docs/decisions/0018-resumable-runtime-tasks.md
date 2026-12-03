@@ -16,7 +16,7 @@ Encrypted conversation and task checkpoints made process recovery inspectable, b
 - `tool-dispatching` requires an integrity-verifying `RecoveryAuditReader`. A verified pre-authorization history permits redispatch using the original request ID. Any authorization or execution uncertainty remains manual reconciliation.
 - Every active run receives an encrypted lease when its task is created and renews it on each checkpoint. SQLite task-revision compare-and-swap claims an expired recovery lease; a live lease prevents resume from taking over an in-flight provider/tool operation. The lease is encrypted as part of the task checkpoint and can be reclaimed after expiry.
 - `SqliteRuntimeStore` rejects a second `authorized` event for the same request ID. This makes the write-ahead audit boundary an idempotency fence if an older process and a recovered runtime race.
-- `awaiting-provider` is not retried implicitly; callers must explicitly set `retryProvider: true` because provider completion/cost may be uncertain.
+- `awaiting-provider` is not retried implicitly; callers must explicitly set `retryProvider: true` because provider completion/cost may be uncertain. Each retry consumes another provider-turn budget unit, keeping repeated crash/retry cycles bounded.
 - Terminal tasks and malformed, unverified, or mismatched states fail closed.
 
 ## Consequences
