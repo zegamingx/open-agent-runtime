@@ -18,7 +18,7 @@ The initial compatibility format is the public Agent Skills directory convention
 
 Own the execution loop and session lifecycle. Track task state, budgets, cancellation, deadlines, and checkpoints. Normalize model requests and responses through provider interfaces. Convert model-proposed tool calls into policy-gated execution requests. Persist an append-only event history sufficient for inspection and recovery.
 
-Current implementation: a provider-neutral single-turn AgentRuntime validates input and provider responses, applies input/output budgets, propagates cancellation, and appends metadata-only events through a RuntimeEventJournal. InMemoryEventJournal is available for ephemeral use; SqliteRuntimeEventJournal provides durable, HMAC-chained lifecycle metadata, state-transition checks, pagination, and post-restart session inspection. It does not store transcripts or resume provider generation. An optional OpenAI Responses adapter lives in src/providers/openai/ and uses Node's standard Fetch API. Tool-call proposals are rejected until the runtime is wired to the verified ToolExecutor and sandbox. The adapter has mocked-fetch tests but has not been tested with a live API credential.
+Current implementation: AgentRuntime provides a bounded multi-turn provider/tool loop, cancellation and request budgets, policy-gated sequential ToolExecutor dispatch, metadata-only lifecycle journaling, and optional encrypted conversation/task checkpoints with recovery leases. OpenAI Responses and Anthropic Messages implement the same ModelProvider interface; their adapters keep API payloads, auth headers, response parsing, and opaque continuation blocks outside core contracts. The MCP Streamable HTTP gateway negotiates protocol era, reads server capabilities, bounds tool discovery, and creates local registrations only from a host-owned mapping and schema allowlist. Remote MCP metadata never grants tool authority.
 
 A model response is not proof that an action succeeded. Tool results and state transitions are authoritative.
 
@@ -48,7 +48,7 @@ Evolution may generate candidate skill deltas, but candidates run in isolation. 
 
 ### 2.8 Providers and adapters
 
-Providers normalize model APIs and expose declared capabilities. The optional OpenAI Responses adapter is the first reference provider. Additional providers and adapters integrate MCP, Muse, CLI tools, local inference servers, and edge devices. An adapter must not create a privileged side channel. All tool execution passes through the security engine and audit pipeline.
+Providers normalize model APIs and expose declared capabilities. OpenAI Responses and Anthropic Messages are the first two provider adapters and both implement the same ModelProvider contract. The MCP Streamable HTTP adapter discovers remote tools but only host-configured bindings are exposed through ToolRegistry. Muse, CLI, local inference, and edge adapters remain optional integrations. An adapter must not create a privileged side channel. All tool execution passes through the security engine and audit pipeline.
 
 ## 3. Request lifecycle
 

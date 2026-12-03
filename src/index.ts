@@ -50,6 +50,19 @@ export {
   OpenAIResponsesProviderError,
   type OpenAIResponsesProviderOptions,
 } from "./providers/openai/responses-provider.ts";
+export {
+  AnthropicMessagesProvider,
+  AnthropicMessagesProviderError,
+  type AnthropicMessagesProviderOptions,
+} from "./providers/anthropic/messages-provider.ts";
+
+export {
+  McpToolGateway,
+  type McpClientFactory,
+  type McpGatewayOptions,
+  type McpServerSnapshot,
+  type McpToolBinding,
+} from "./adapters/mcp/mcp-tool-gateway.ts";
 
 export {
   ToolRegistry,

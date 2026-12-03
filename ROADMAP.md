@@ -66,6 +66,8 @@ Exit criteria: a maintainer-credentialed integration run verifies at least one p
 - Add a second provider or local model adapter.
 - Test authorization and failure handling across adapters.
 
+Current implementation: OpenAI Responses and Anthropic Messages adapters implement the same ModelProvider contract, including normalized tool proposals, cancellation, bounded requests, provider-specific continuation replay, and credential-safe error surfaces. Adapter-level mock tests cover tool proposals and stateless continuation; a shared AgentRuntime contract test runs the same request through both adapters. The MCP gateway uses the exact-pinned v2 `@modelcontextprotocol/client` SDK, negotiates modern 2026-07-28 or legacy protocol behavior, reads server version/capabilities/instructions, and bounds paginated tool discovery. Only explicit host-configured bindings become local ToolRegistry registrations; remote schemas are not trusted as policy, unknown tools remain unavailable, and every call still passes through ToolExecutor. Mock gateway tests cover pagination, missing/duplicate tools, protocol-era metadata, shutdown, and policy-gated dispatch. Live provider credentials and a live MCP server are not used by CI; operational verification remains outstanding. M4 is implemented at adapter and contract-test level, with remote CI pending.
+
 Exit criteria: the same skill and task contract works with two distinct providers; MCP tools cannot bypass policy.
 
 ## M5 — Orchestration
