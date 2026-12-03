@@ -173,7 +173,7 @@ test("rejects prompts, model output, and arbitrary payload keys from journal met
   Object.defineProperty(hiddenPayload, "prompt", { value: "hidden", enumerable: false });
   await assert.rejects(
     journal.append(createEvent("run.started", { data: hiddenPayload })),
-    /metadata contract/,
+    /metadata contract|enumerable data properties only/,
   );
   const accessorPayload = { inputCharacters: 12, hasSystemInstruction: false };
   Object.defineProperty(accessorPayload, "hasSystemInstruction", {
