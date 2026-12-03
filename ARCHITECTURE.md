@@ -18,13 +18,13 @@ The initial compatibility format is the public Agent Skills directory convention
 
 Own the execution loop and session lifecycle. Track task state, budgets, cancellation, deadlines, and checkpoints. Normalize model requests and responses through provider interfaces. Convert model-proposed tool calls into policy-gated execution requests. Persist an append-only event history sufficient for inspection and recovery.
 
+Current implementation: a provider-neutral single-turn AgentRuntime validates input and provider responses, applies input/output budgets, propagates cancellation, and appends metadata-only events to an in-memory journal. Tool-call proposals are rejected until a verified executor and sandbox are available. No live network provider or durable session store is implemented.
+
 A model response is not proof that an action succeeded. Tool results and state transitions are authoritative.
 
 ### 2.3 Security engine
 
 Evaluate permissions before every invocation. Enforce filesystem, process, and network restrictions through OS-level isolation backends. Resolve secrets outside model context. Require explicit approval for sensitive writes. Record decisions and outcomes. Preserve provenance and trust labels.
-
-Security is a control plane. Providers, skills, and subagents cannot bypass it by changing prompts or tool descriptions.
 
 Current implementation: src/core/security/policy.ts contains a deterministic authorization prototype and an in-memory approval ledger. It is not an executor, persistent approval service, or operating-system sandbox. No tool may be executed solely because this prototype returned allow; a verified execution boundary is still required.
 
@@ -38,9 +38,7 @@ Route simple tasks through a low-latency single-pass path. Use planning, decompo
 
 ### 2.6 Memory engine
 
-Store scoped, attributable records. Separate user, agent, session, and project scopes. Attach source provenance, timestamps, confidence, trust level, and retention policy. Apply admission controls. Support correction, expiry, deletion, and poisoning investigation.
-
-Memory is context, not authority. It cannot grant permission or override current policy.
+Store scoped, attributable records. Separate user, agent, session, and project scopes. Attach source provenance, timestamps, confidence, trust level, and retention policy. Apply admission controls. Support correction, expiry, deletion, and poisoning investigation. Memory is context, not authority.
 
 ### 2.7 Evaluation and evolution engines
 

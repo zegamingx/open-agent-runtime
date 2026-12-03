@@ -2,7 +2,7 @@
 
 **A provider-neutral foundation for portable AI skills, controlled tool execution, and auditable agent orchestration.**
 
-> Project status: The public SHA-256 GitHub repository is active. The Agent Skills validator is implemented. A TypeScript security-policy prototype now exists, but the single-agent runtime, persistent approval service, and operating-system sandbox are not yet implemented. This project is not production-ready.
+> Project status: The public SHA-256 GitHub repository is active. The Agent Skills validator, TypeScript policy prototype, and a minimal single-turn agent runtime are implemented. Persistent approvals, a live provider adapter, tool execution, and an operating-system sandbox are not yet implemented. This project is not production-ready.
 
 Open Agent Runtime (OAR) is an independent project direction for building AI agents without binding skills, execution policy, memory, or orchestration to one model vendor.
 
@@ -67,11 +67,11 @@ Install the exact-pinned TypeScript compiler dependency with npm, then run:
 
 The runtime requires Node.js 26.14.0 or newer within the 26.x LTS line. Type stripping does not perform static type checking.
 
-## Security policy prototype
+## Runtime and security prototypes
 
-The initial TypeScript policy engine supports default-deny tool/action registration, capability matching, optional agent allowlists, and parameter-bound single-use approvals for sensitive actions. The initial approval ledger is in-memory only.
+The TypeScript runtime provides a provider-neutral single-turn request contract, cancellation propagation, input/output budgets, response-shape checks, and an in-memory metadata-only event journal. Proposed tool calls fail closed because no verified executor is enabled. The journal is not durable and does not store conversation transcripts.
 
-This prototype does not execute tools, persist approval state, isolate processes, filter network access, or enforce filesystem restrictions. Do not treat it as a sandbox or use it to run untrusted code. See SECURITY.md and docs/security/tool-policy-v1.md.
+The policy engine provides default-deny tool/action registration, capability matching, optional agent allowlists, and parameter-bound single-use approvals for sensitive actions. The approval ledger is in-memory only. Neither component is a production security boundary. They do not execute tools, persist approval state, isolate processes, filter network access, or enforce filesystem restrictions. See SECURITY.md, docs/security/tool-policy-v1.md, and ADR-0008.
 
 ## Git object format
 
@@ -86,9 +86,10 @@ See docs/decisions/0006-git-object-format.md.
 | Milestone | State | Evidence |
 |---|---|---|
 | M0 — Repository and architecture | Published; license remains undecided | Public SHA-256 repository; ADR-0007 selects TypeScript 7.0.2 and Node.js 26.14.0 |
-| M1 — Skill package contract | Validator implemented; CI verification pending for expanded checks | Python unit tests and two example packages |
-| M2 — Security control plane | Initial prototype implemented; milestone open | Sixteen TypeScript tests cover default deny, capability checks, approval binding, expiry, replay, and parameter validation |
-| M3–M9 | Not started | See ROADMAP.md |
+| M1 — Skill package contract | Implemented; CI passed | Python 3.11–3.14 matrix, 19 unit tests, and two example skill packages |
+| M2 — Security control plane | Initial prototype implemented; milestone open | Policy tests cover default deny, capability checks, approval binding, expiry, replay, and parameter validation |
+| M3 — Single-agent runtime | Initial single-turn runtime implemented; milestone open | Provider interface, cancellation, budgets, metadata journal, and fail-closed tool-call handling |
+| M4–M9 | Not started | See ROADMAP.md |
 
 Milestones close only when acceptance criteria and remote CI evidence pass. No runtime behavior is implemented merely because it appears in an architecture document.
 

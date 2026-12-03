@@ -24,7 +24,7 @@ Exit criteria: remote repository and documents are reviewed; license decision is
 - Detect case-insensitive collisions throughout the package.
 - Add positive and negative package fixtures and deterministic CI output.
 
-Current state: Python validator and nineteen unit tests pass locally. Two example skill packages pass. Optional license, compatibility, metadata, and allowed-tools fields receive type checks. Additional resource directories are allowed. Remote CI evidence for the expanded validator is pending.
+Current state: Python validator and nineteen unit tests pass in remote CI. Two example skill packages pass. Optional license, compatibility, metadata, and allowed-tools fields receive type checks. Additional resource directories are allowed. M1 CI passed on Python 3.11, 3.12, 3.13, and 3.14.
 
 Exit criteria: conformance tests pass in CI; invalid packages fail closed; examples validate; behavior is reviewed against the upstream specification.
 
@@ -38,7 +38,7 @@ Exit criteria: conformance tests pass in CI; invalid packages fail closed; examp
 - Enforce working-directory, filesystem, network, time, and resource limits where supported.
 - Add durable audit records and secret redaction.
 
-Current state: a TypeScript policy-engine prototype exists. It supports tool/action allowlisting, capability matching, optional per-agent allowlists, an in-memory approval ledger, canonical JSON parameter binding, expiry, single-use enforcement, and metadata-only audit events. Sixteen runtime tests pass locally. No tool executor, durable approval service, or OS sandbox is implemented. M2 remains open.
+Current state: a TypeScript policy-engine prototype exists. It supports tool/action allowlisting, capability matching, optional per-agent allowlists, an in-memory approval ledger, canonical JSON parameter binding, expiry, single-use enforcement, and metadata-only audit events. Policy tests pass in remote CI. No tool executor, durable approval service, or OS sandbox is implemented. M2 remains open.
 
 Exit criteria: unauthorized actions are blocked; sensitive actions require parameter-bound approval; isolation and resource limits are tested at the OS boundary; audit events are durable and redact secrets.
 
@@ -51,7 +51,9 @@ Exit criteria: unauthorized actions are blocked; sensitive actions require param
 - Execute only through supported constrained adapters.
 - Support cancellation, bounded retries, and append-only event history.
 
-Exit criteria: an end-to-end sample task runs; every side effect is policy-gated, sandboxed where required, and auditable.
+Current state: a single-turn runtime prototype is implemented with a provider-neutral request/response contract, host-bound agent identity, input/output budgets, cancellation propagation, provider response validation, and a metadata-only in-memory event journal. It rejects model-proposed tool calls because the verified executor and sandbox are not ready. No live provider adapter or durable session store is implemented. Ten runtime tests pass locally.
+
+Exit criteria: an end-to-end sample task runs with a real provider adapter; all side effects are policy-gated, sandboxed where required, and auditable.
 
 ## M4 — MCP and provider interoperability
 
