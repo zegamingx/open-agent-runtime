@@ -412,7 +412,7 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
       // Verify the complete authenticated chain inside the write transaction.
       // A database can be modified externally after construction; never append
       // new events to a journal that has become invalid while this instance is open.
-      this.verifyIntegrity();
+      this.#verifyIntegrity();
 
       const head = this.#database.prepare(
         "SELECT sequence, event_hash, head_mac FROM runtime_event_journal_head WHERE singleton = 1",
@@ -477,23 +477,29 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
       throw new RangeError("limit must be between 1 and " + String(MAX_PAGE_SIZE));
     }
-    this.verifyIntegrity();
-    const rows = this.#database.prepare(
-      "SELECT sequence, event_json FROM runtime_event_journal_events " +
-        "WHERE session_id = ? AND sequence > ? ORDER BY sequence ASC LIMIT ?",
-    ).all(sessionId, afterSequence, limit) as Array<Pick<EventRow, "sequence" | "event_json">>;
-    return Object.freeze(rows.map((row) => toRuntimeEvent(row)));
+    const transaction = this.#database.transaction(() => {
+      this.#verifyIntegrity();
+      const rows = this.#database.prepare(
+        "SELECT sequence, event_json FROM runtime_event_journal_events " +
+          "WHERE session_id = ? AND sequence > ? ORDER BY sequence ASC LIMIT ?",
+      ).all(sessionId, afterSequence, limit) as Array<Pick<EventRow, "sequence" | "event_json">>;
+      return Object.freeze(rows.map((row) => toRuntimeEvent(row)));
+    });
+    return transaction.deferred();
   }
 
   getSession(sessionId: string): RuntimeSessionSummary | undefined {
     this.#assertOpen();
     requireNonEmpty(sessionId, "sessionId");
-    this.verifyIntegrity();
-    const rows = this.#database.prepare(
-      "SELECT sequence, event_json FROM runtime_event_journal_events " +
-        "WHERE session_id = ? ORDER BY sequence ASC",
-    ).all(sessionId) as Array<Pick<EventRow, "sequence" | "event_json">>;
-    return summarizeSession(rows.map((row) => toRuntimeEvent(row)));
+    const transaction = this.#database.transaction(() => {
+      this.#verifyIntegrity();
+      const rows = this.#database.prepare(
+        "SELECT sequence, event_json FROM runtime_event_journal_events " +
+          "WHERE session_id = ? ORDER BY sequence ASC",
+      ).all(sessionId) as Array<Pick<EventRow, "sequence" | "event_json">>;
+      return summarizeSession(rows.map((row) => toRuntimeEvent(row)));
+    });
+    return transaction.deferred();
   }
 
   listSessions(userId: string, limit = 50): readonly RuntimeSessionSummary[] {
@@ -502,25 +508,34 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw new RangeError("limit must be between 1 and 100");
     }
-    this.verifyIntegrity();
-    const rows = this.#database.prepare(
-      "SELECT session_id FROM runtime_event_journal_events " +
-        "WHERE user_id = ? AND event_type = 'run.started' " +
-        "ORDER BY sequence DESC LIMIT ?",
-    ).all(userId, limit) as Array<{ readonly session_id: string }>;
-    const summaries: RuntimeSessionSummary[] = [];
-    for (const row of rows) {
-      const events = this.#database.prepare(
-        "SELECT sequence, event_json FROM runtime_event_journal_events " +
-          "WHERE session_id = ? ORDER BY sequence ASC",
-      ).all(row.session_id) as Array<Pick<EventRow, "sequence" | "event_json">>;
-      const summary = summarizeSession(events.map((event) => toRuntimeEvent(event)));
-      if (summary !== undefined) summaries.push(summary);
-    }
-    return Object.freeze(summaries);
+    const transaction = this.#database.transaction(() => {
+      this.#verifyIntegrity();
+      const rows = this.#database.prepare(
+        "SELECT session_id FROM runtime_event_journal_events " +
+          "WHERE user_id = ? AND event_type = 'run.started' " +
+          "ORDER BY sequence DESC LIMIT ?",
+      ).all(userId, limit) as Array<{ readonly session_id: string }>;
+      const summaries: RuntimeSessionSummary[] = [];
+      for (const row of rows) {
+        const events = this.#database.prepare(
+          "SELECT sequence, event_json FROM runtime_event_journal_events " +
+            "WHERE session_id = ? ORDER BY sequence ASC",
+        ).all(row.session_id) as Array<Pick<EventRow, "sequence" | "event_json">>;
+        const summary = summarizeSession(events.map((event) => toRuntimeEvent(event)));
+        if (summary !== undefined) summaries.push(summary);
+      }
+      return Object.freeze(summaries);
+    });
+    return transaction.deferred();
   }
 
   verifyIntegrity(): void {
+    this.#assertOpen();
+    const transaction = this.#database.transaction(() => this.#verifyIntegrity());
+    transaction.deferred();
+  }
+
+  #verifyIntegrity(): void {
     this.#assertOpen();
     const head = this.#database.prepare(
       "SELECT sequence, event_hash, head_mac FROM runtime_event_journal_head WHERE singleton = 1",
