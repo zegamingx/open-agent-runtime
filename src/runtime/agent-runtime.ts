@@ -7,6 +7,9 @@ import { AgentRuntimeError, RuntimeJournalError, ToolExecutionUnavailableError }
 import type { AgentRunRequest, AgentRunResult, AgentToolExecutionSummary } from "./contracts.ts";
 import type { RuntimeEventJournal } from "./event-journal.ts";
 import type { ToolExecutionResult, ToolExecutor } from "./tools/tool-executor.ts";
+import type {
+  ConversationIdentity, SqliteConversationStore, StoredTaskPhase, StoredTaskStatus,
+} from "./storage/sqlite-conversation-store.ts";
 
 export interface AgentToolApprovalRequest {
   readonly sessionId: string;
@@ -20,6 +23,8 @@ export type AgentApprovalResolver = (request: AgentToolApprovalRequest) => Promi
 export interface AgentRuntimeOptions {
   readonly provider: ModelProvider;
   readonly journal: RuntimeEventJournal;
+  /** Optional encrypted persistence supplied by the host; the runtime never creates or stores keys. */
+  readonly conversationStore?: SqliteConversationStore;
   readonly toolExecutor?: ToolExecutor;
   readonly resolveApprovalId?: AgentApprovalResolver;
   readonly agentId?: string;
@@ -149,10 +154,21 @@ function publicMessages(messages: readonly ProviderMessage[]): readonly Provider
   })));
 }
 
+interface RuntimePersistenceState {
+  readonly taskId: string;
+  readonly identity: ConversationIdentity;
+  conversationRevision: number;
+  taskRevision: number;
+  updatedAtMs: number;
+  status: StoredTaskStatus;
+  phase: StoredTaskPhase;
+}
+
 /** Bounded single-agent runtime with sequential, policy-gated tool dispatch. */
 export class AgentRuntime {
   readonly #provider: ModelProvider;
   readonly #journal: RuntimeEventJournal;
+  readonly #conversationStore: SqliteConversationStore | undefined;
   readonly #toolExecutor: ToolExecutor | undefined;
   readonly #resolveApprovalId: AgentApprovalResolver | undefined;
   readonly #agentId: string;
@@ -169,6 +185,7 @@ export class AgentRuntime {
     if (options.provider.id.trim().length === 0) throw new TypeError("provider.id must be a non-empty string");
     this.#provider = options.provider;
     this.#journal = options.journal;
+    this.#conversationStore = options.conversationStore;
     this.#toolExecutor = options.toolExecutor;
     this.#resolveApprovalId = options.resolveApprovalId;
     this.#agentId = options.agentId ?? "agent.default";
@@ -202,20 +219,57 @@ export class AgentRuntime {
     if(request.systemInstruction!==undefined&&request.systemInstruction.length>0) messages.push(Object.freeze({role:"system",content:request.systemInstruction}));
     if(this.#toolExecutor!==undefined) messages.push(Object.freeze({role:"system",content:TOOL_OUTPUT_TRUST_INSTRUCTION}));
     messages.push(Object.freeze({role:"user",content:request.input}));
+    const persistence = this.#initializePersistence(sessionId, request.userId, messages, startedAtMs);
     const toolExecutions:AgentToolExecutionSummary[]=[];
     const observedToolCallIds=new Set<string>();
     let providerTurns=0,totalToolCalls=0,totalOutputCharacters=0;
-    await this.#append("run.started",sessionId,request.userId,{
-      inputCharacters:request.input.length,hasSystemInstruction:request.systemInstruction!==undefined,
-    },startedAtMs);
+    let activeToolDispatch: Readonly<{
+      requestId: string;
+      toolCallId: string;
+      toolId: string;
+      action: string;
+    }> | undefined;
+    let nextToolCallIndex=0;
+    let pendingToolCallCount=0;
+    const persist = (
+      status: StoredTaskStatus,
+      phase: StoredTaskPhase,
+      extra: Readonly<Record<string, JsonValue>> = {},
+    ): void => {
+      if (persistence === undefined) return;
+      const checkpoint: Record<string, JsonValue> = {
+        schemaVersion: 1,
+        providerTurns,
+        totalToolCalls,
+        totalOutputCharacters,
+        maxOutputTokens: request.maxOutputTokens ?? null,
+        observedToolCallIds: [...observedToolCallIds],
+        toolExecutions: toolExecutions.map((execution) => ({
+          toolCallId: execution.toolCallId,
+          toolId: execution.toolId,
+          action: execution.action,
+          status: execution.status,
+          code: execution.code,
+        })),
+        nextToolCallIndex,
+        pendingToolCallCount,
+        ...(activeToolDispatch === undefined ? {} : { activeToolDispatch }),
+      };
+      for (const [key, value] of Object.entries(extra)) checkpoint[key] = value;
+      this.#checkpointPersistence(persistence, messages, status, phase, Object.freeze(checkpoint));
+    };
 
     try {
+      await this.#append("run.started",sessionId,request.userId,{
+        inputCharacters:request.input.length,hasSystemInstruction:request.systemInstruction!==undefined,
+      },startedAtMs);
       while(true) {
         request.signal?.throwIfAborted();
         if(providerTurns>=this.#maxProviderTurns) throw new AgentRuntimeError("PROVIDER_TURN_LIMIT_EXCEEDED","The run reached its configured provider-turn limit.");
         if(measureContextCharacters(messages)>this.#maxContextCharacters) throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED","The accumulated provider context exceeds its configured limit.");
-        await this.#append("provider.requested",sessionId,request.userId,{messageCount:messages.length});
         providerTurns+=1;
+        persist("running","awaiting-provider");
+        await this.#append("provider.requested",sessionId,request.userId,{messageCount:messages.length});
         const providerTools=this.#toolExecutor?.providerTools();
         const providerRequest:ProviderRequest=Object.freeze({
           messages:Object.freeze([...messages]),
@@ -243,6 +297,7 @@ export class AgentRuntime {
           messages.push(Object.freeze({role:"assistant",content:response.text}));
           if(measureContextCharacters(messages)>this.#maxContextCharacters) throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED","The final response exceeds the configured context limit.");
           const completedAtMs=this.#now();
+          persist("completed","terminal");
           await this.#append("run.completed",sessionId,request.userId,{
             durationMs:Math.max(0,completedAtMs-startedAtMs),outputCharacters:totalOutputCharacters,
           },completedAtMs);
@@ -262,11 +317,20 @@ export class AgentRuntime {
         }));
         if(measureContextCharacters(messages)>this.#maxContextCharacters) throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED","Provider continuation exceeds the configured context limit.");
         totalToolCalls+=calls.length;
+        nextToolCallIndex=0;
+        pendingToolCallCount=calls.length;
+        persist("running","tool-pending");
 
-        for(const toolCall of calls) {
+        for(const [toolCallIndex,toolCall] of calls.entries()) {
           request.signal?.throwIfAborted();
+          const requestId=this.#createId();
+          nextToolCallIndex=toolCallIndex;
+          activeToolDispatch=Object.freeze({
+            requestId,toolCallId:toolCall.id,toolId:toolCall.toolId,action:toolCall.action,
+          });
+          persist("running","tool-dispatching");
           const invocation=Object.freeze({
-            requestId:this.#createId(),userId:request.userId,agentId:this.#agentId,
+            requestId,userId:request.userId,agentId:this.#agentId,
             toolId:toolCall.toolId,action:toolCall.action,arguments:toolCall.arguments,
             ...(request.signal===undefined?{}:{signal:request.signal}),
           });
@@ -301,16 +365,121 @@ export class AgentRuntime {
           }));
           messages.push(Object.freeze({role:"tool",toolCallId:toolCall.id,content:serializeToolResult(execution)}));
           if(measureContextCharacters(messages)>this.#maxContextCharacters) throw new AgentRuntimeError("CONTEXT_LIMIT_EXCEEDED","Tool results exceed the configured context limit.");
+          activeToolDispatch=undefined;
+          nextToolCallIndex=toolCallIndex+1;
+          persist("running",toolCallIndex+1===calls.length?"provider-pending":"tool-pending");
         }
       }
     } catch(error) {
       const failureCode=this.#failureCode(error,request.signal);
-      try { await this.#append("run.failed",sessionId,request.userId,{failureCode}); }
-      catch(journalError) {
-        throw new AggregateError([error,journalError],"The run failed and its terminal journal event could not be persisted.",{cause:error});
+      let persistenceError: unknown;
+      if (persistence !== undefined && persistence.status === "running") {
+        try {
+          if (persistence.phase === "tool-dispatching") {
+            persist("needs-attention","tool-dispatching",{failureCode});
+          } else if (failureCode === "ABORTED") {
+            persist("interrupted","terminal",{failureCode});
+          } else {
+            persist("failed","terminal",{failureCode});
+          }
+        } catch (cause) {
+          persistenceError = cause;
+        }
+      }
+      let journalError: unknown;
+      if (persistence?.status !== "completed") {
+        try {
+          await this.#append("run.failed",sessionId,request.userId,{failureCode});
+        } catch (cause) {
+          journalError = cause;
+        }
+      }
+      if (persistenceError !== undefined || journalError !== undefined) {
+        const causes: unknown[] = [error];
+        if (persistenceError !== undefined) causes.push(persistenceError);
+        if (journalError !== undefined) causes.push(journalError);
+        throw new AggregateError(causes,"The run failed and one or more terminal records could not be persisted.",{cause:error});
       }
       throw error;
     }
+  }
+
+  #initializePersistence(
+    sessionId: string,
+    userId: string,
+    messages: readonly ProviderMessage[],
+    createdAtMs: number,
+  ): RuntimePersistenceState | undefined {
+    const store = this.#conversationStore;
+    if (store === undefined) return undefined;
+    const identity: ConversationIdentity = Object.freeze({
+      conversationId: sessionId,
+      userId,
+      agentId: this.#agentId,
+      providerId: this.#provider.id,
+    });
+    const conversation = store.createConversation({ ...identity, messages, createdAtMs });
+    const task = store.createTask({
+      taskId: sessionId,
+      ...identity,
+      phase: "provider-pending",
+      checkpoint: Object.freeze({
+        schemaVersion: 1,
+        providerTurns: 0,
+        totalToolCalls: 0,
+        totalOutputCharacters: 0,
+        maxOutputTokens: null,
+        observedToolCallIds: Object.freeze([]),
+        toolExecutions: Object.freeze([]),
+        nextToolCallIndex: 0,
+        pendingToolCallCount: 0,
+      }),
+      createdAtMs,
+    });
+    return {
+      taskId: sessionId,
+      identity,
+      conversationRevision: conversation.revision,
+      taskRevision: task.revision,
+      updatedAtMs: createdAtMs,
+      status: "running",
+      phase: "provider-pending",
+    };
+  }
+
+  #checkpointPersistence(
+    state: RuntimePersistenceState,
+    messages: readonly ProviderMessage[],
+    status: StoredTaskStatus,
+    phase: StoredTaskPhase,
+    checkpoint: Readonly<Record<string, JsonValue>>,
+  ): void {
+    const store = this.#conversationStore;
+    if (store === undefined) return;
+    const updatedAtMs = Math.max(state.updatedAtMs, this.#now());
+    const result = store.checkpoint({
+      conversation: {
+        ...state.identity,
+        expectedRevision: state.conversationRevision,
+        messages,
+      },
+      task: {
+        taskId: state.taskId,
+        userId: state.identity.userId,
+        agentId: state.identity.agentId,
+        providerId: state.identity.providerId,
+        expectedRevision: state.taskRevision,
+        status,
+        phase,
+        checkpoint,
+      },
+      updatedAtMs,
+    });
+    state.conversationRevision = result.conversation.revision;
+    state.taskRevision = result.task.revision;
+    state.updatedAtMs = updatedAtMs;
+    state.status = result.task.status;
+    state.phase = result.task.phase;
   }
 
   #failureCode(error:unknown,signal:AbortSignal|undefined):string {

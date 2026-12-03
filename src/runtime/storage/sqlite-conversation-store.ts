@@ -423,7 +423,7 @@ export class SqliteConversationStore {
     const providerId = scope.providerId === undefined ? undefined : requireText(scope.providerId,"providerId");
     const limit = scope.limit ?? 100;
     if (!Number.isSafeInteger(limit) || limit<1 || limit>MAX_PAGE_SIZE) throw new RangeError("limit must be between 1 and 500");
-    const rows=this.#database.prepare("SELECT * FROM oar_tasks WHERE user_id=? AND agent_id=? AND status='running' AND (? IS NULL OR provider_id=?) ORDER BY updated_at_ms,task_id LIMIT ?")
+    const rows=this.#database.prepare("SELECT * FROM oar_tasks WHERE user_id=? AND agent_id=? AND status IN ('running','interrupted','needs-attention') AND (? IS NULL OR provider_id=?) ORDER BY updated_at_ms,task_id LIMIT ?")
       .all(userId,agentId,providerId ?? null,providerId ?? null,limit) as TaskRow[];
     return Object.freeze(rows.map(row=>this.#decodeTask(row)));
   }

@@ -14,9 +14,11 @@ SqliteConversationStore is the content-bearing persistence boundary. It is separ
 
 ## Recovery semantics and limitations
 
-- listRecoverableTasks returns running tasks only within the requested user and agent scope. The task phase distinguishes provider-pending, tool-pending, tool-dispatching, and awaiting-provider checkpoints.
+- listRecoverableTasks returns running, interrupted, and needs-attention tasks only within the requested user and agent scope. The task phase distinguishes provider-pending, tool-pending, tool-dispatching, and awaiting-provider checkpoints.
+- When AgentRuntime persistence is enabled, the runtime writes a checkpoint before every provider request and tool dispatch, and after each completed tool result. Conversation and task revisions advance atomically.
+- A failed or interrupted tool-dispatching run is surfaced as needs-attention. The runtime never automatically replays that dispatch; the host must reconcile the request ID against the durable tool audit before deciding what to do.
 - A task recorded in tool-dispatching has an uncertain side-effect outcome after a process crash. It must not be replayed automatically until the host reconciles the request ID with durable tool audit and, where necessary, a human confirms the outcome.
-- This storage primitive does not yet resume AgentRuntime. Runtime integration must checkpoint messages and task phase before and after provider/tool boundaries before restart recovery is enabled.
+- The store and optional AgentRuntime checkpoint integration do not yet perform automatic task resume. Provider-pending and tool-pending tasks are inspectable, but a host-directed resume API must validate checkpoint versions and budgets before execution. Tool-dispatching tasks require audit-backed reconciliation and must not be replayed blindly.
 - AEAD detects row tampering and scope substitution, but a database-only attacker can restore an older valid database backup. Detecting rollback requires an external monotonic checkpoint.
 - The host must protect and back up the encryption key separately from the database. Key loss makes encrypted records unrecoverable.
 

@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
 import {
   AgentRuntime, ApprovalLedger, InMemoryEventJournal, InMemoryToolAuditLog,
-  PolicyEngine, ToolExecutionUnavailableError, ToolExecutor, ToolRegistry,
+  PolicyEngine, SqliteConversationStore, ToolExecutionUnavailableError, ToolExecutor, ToolRegistry,
 } from "../../src/index.ts";
 
 function createProvider(response, options = {}) {
@@ -30,6 +34,166 @@ function createRuntime(provider, overrides = {}) {
   });
   return { runtime, journal };
 }
+
+
+test("persists encrypted session state and checkpoints before each tool side effect", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-agent-runtime-"));
+  const databasePath = join(directory, "runtime.sqlite");
+  const store = new SqliteConversationStore({
+    databasePath,
+    encryptionKey: randomBytes(32),
+  });
+  let handlerObservedWriteAheadCheckpoint = false;
+  const provider = {
+    id: "test-provider",
+    async generate(request) {
+      if (request.messages.some((message) => message.role === "tool")) {
+        return { text: "private final response", finishReason: "stop" };
+      }
+      return {
+        text: "",
+        finishReason: "tool-calls",
+        toolCalls: [{
+          id: "call-persist-01",
+          toolId: "private.write",
+          action: "create",
+          arguments: { value: "private tool argument" },
+        }],
+      };
+    },
+  };
+  const registry = new ToolRegistry([{
+    toolId: "private.write",
+    action: "create",
+    capability: "write-nonsensitive",
+    inputSchema: {
+      type: "object",
+      properties: { value: { type: "string", minLength: 1 } },
+      required: ["value"],
+      additionalProperties: false,
+    },
+    handler() {
+      const task = store.getTask("id-1", {
+        userId: "user-1",
+        agentId: "agent-test",
+        providerId: "test-provider",
+      });
+      assert.equal(task.phase, "tool-dispatching");
+      assert.deepEqual(task.checkpoint.activeToolDispatch, {
+        requestId: "id-5",
+        toolCallId: "call-persist-01",
+        toolId: "private.write",
+        action: "create",
+      });
+      handlerObservedWriteAheadCheckpoint = true;
+      return "private tool result";
+    },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{
+      toolId: "private.write",
+      action: "create",
+      capability: "write-nonsensitive",
+      risk: "routine",
+    }], new ApprovalLedger()),
+    registry,
+    audit: new InMemoryToolAuditLog(),
+  });
+  const { runtime } = createRuntime(provider, { conversationStore: store, toolExecutor: executor });
+
+  try {
+    const result = await runtime.run({ userId: "user-1", input: "private initial prompt" });
+    assert.equal(handlerObservedWriteAheadCheckpoint, true);
+    const identity = {
+      conversationId: result.sessionId,
+      userId: "user-1",
+      agentId: "agent-test",
+      providerId: "test-provider",
+    };
+    const conversation = store.getConversation(identity);
+    const task = store.getTask(result.sessionId, {
+      userId: "user-1",
+      agentId: "agent-test",
+      providerId: "test-provider",
+    });
+    assert.equal(task.status, "completed");
+    assert.equal(task.phase, "terminal");
+    assert.equal(task.checkpoint.providerTurns, 2);
+    assert.equal(task.checkpoint.totalToolCalls, 1);
+    assert.equal(task.checkpoint.toolExecutions.length, 1);
+    assert.deepEqual(conversation.messages.map((message) => message.role), [
+      "system", "user", "assistant", "tool", "assistant",
+    ]);
+    assert.equal(conversation.messages[2].content.includes("private tool result"), true);
+  } finally {
+    store.close();
+  }
+
+  const persistedBytes = readFileSync(databasePath);
+  assert.equal(persistedBytes.includes(Buffer.from("private initial prompt")), false);
+  assert.equal(persistedBytes.includes(Buffer.from("private final response")), false);
+  assert.equal(persistedBytes.includes(Buffer.from("private tool argument")), false);
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("exposes uncertain tool dispatches for host reconciliation instead of replay", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-agent-runtime-"));
+  const store = new SqliteConversationStore({
+    databasePath: join(directory, "runtime.sqlite"),
+    encryptionKey: randomBytes(32),
+  });
+  const provider = createProvider({
+    text: "",
+    finishReason: "tool-calls",
+    toolCalls: [{
+      id: "call-uncertain-01",
+      toolId: "private.write",
+      action: "create",
+      arguments: { value: "private tool argument" },
+    }],
+  });
+  const registry = new ToolRegistry([{
+    toolId: "private.write",
+    action: "create",
+    capability: "write-nonsensitive",
+    inputSchema: {
+      type: "object",
+      properties: { value: { type: "string" } },
+      required: ["value"],
+      additionalProperties: false,
+    },
+    handler() {
+      throw new Error("handler outcome is uncertain");
+    },
+  }]);
+  const executor = new ToolExecutor({
+    policy: new PolicyEngine([{
+      toolId: "private.write",
+      action: "create",
+      capability: "write-nonsensitive",
+      risk: "routine",
+    }], new ApprovalLedger()),
+    registry,
+    audit: new InMemoryToolAuditLog(),
+  });
+  const { runtime } = createRuntime(provider, { conversationStore: store, toolExecutor: executor });
+
+  try {
+    await assert.rejects(
+      runtime.run({ userId: "user-1", input: "perform a write" }),
+      (error) => error.code === "TOOL_EXECUTION_FAILED",
+    );
+    const tasks = store.listRecoverableTasks({ userId: "user-1", agentId: "agent-test" });
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].status, "needs-attention");
+    assert.equal(tasks[0].phase, "tool-dispatching");
+    assert.equal(tasks[0].checkpoint.activeToolDispatch.toolCallId, "call-uncertain-01");
+    assert.equal(tasks[0].checkpoint.activeToolDispatch.requestId, "id-5");
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("runs a single-agent request through a provider-neutral contract", async () => {
   const { runtime, journal } = createRuntime(createProvider({ text: "Hello", finishReason: "stop", model: "fake-1" }));

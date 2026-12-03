@@ -75,8 +75,16 @@ test("scopes recovery tasks to owner and validates task transitions",()=>{
  store.createConversation({...identity(),createdAtMs,messages:[]});
  store.createTask({taskId:"task-001",...identity(),phase:"tool-dispatching",createdAtMs,checkpoint:{requestId:"req-001"}});
  assert.equal(store.getTask("task-001",{userId:"user-002",agentId:"agent.default"}),undefined);
+ const checkpoint=store.checkpoint({
+  conversation:{...identity(),expectedRevision:1,messages:[]},
+  task:{taskId:"task-001",userId:"user-001",agentId:"agent.default",providerId:"test-provider",
+   expectedRevision:1,status:"needs-attention",phase:"tool-dispatching",checkpoint:{requestId:"req-001"}},
+  updatedAtMs:createdAtMs+1,
+ });
+ assert.equal(checkpoint.task.status,"needs-attention");
  const tasks=store.listRecoverableTasks({userId:"user-001",agentId:"agent.default",limit:10});
  assert.equal(tasks.length,1);assert.equal(tasks[0].phase,"tool-dispatching");
+ assert.equal(tasks[0].status,"needs-attention");
  assert.throws(()=>store.listRecoverableTasks({userId:"user-001",agentId:"agent.default",limit:501}),RangeError);
  assert.throws(()=>store.createTask({taskId:"task-002",...identity(),phase:"terminal",createdAtMs,checkpoint:{}}),TypeError);
  store.close();rmSync(dir,{recursive:true,force:true});
