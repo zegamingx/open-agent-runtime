@@ -156,7 +156,11 @@ function requirePositiveCount(value: unknown, label: string): number {
   return value;
 }
 
-function normalizeEvent(input: TaskGraphEventInput): TaskGraphEventInput {
+type NormalizedTaskGraphEvent = Omit<TaskGraphEventInput, "eventId"> & {
+  readonly eventId: string;
+};
+
+function normalizeEvent(input: TaskGraphEventInput): NormalizedTaskGraphEvent {
   if (input === null || typeof input !== "object") {
     throw new TypeError("Task graph event must be an object");
   }
