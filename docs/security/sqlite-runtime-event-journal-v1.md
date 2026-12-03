@@ -35,7 +35,7 @@ A run may transition to run.failed from run.started, provider.requested, or prov
 - Update/delete triggers make normal SQL mutation of event rows fail.
 - On open, the implementation verifies sequence continuity, previous hashes, event HMACs, head authentication, event metadata schema, and session transitions.
 - Before every append, the implementation re-verifies the complete chain inside the same immediate write transaction. This prevents an already-open writer from extending a journal that was modified externally after startup.
-- On reads, the implementation re-verifies the chain before returning data.
+- On reads, integrity verification and the subsequent event/session query execute inside one SQLite deferred read transaction, so both observe the same database snapshot and cannot be separated by an external writer's commit.
 - On POSIX systems, the parent directory must be owned by the effective runtime user and grant no group/other permissions; the database file is created with mode 0600.
 
 The local HMAC chain detects modification, reordering, truncation, and wrong-key use when the chain is verified. It cannot detect replacement with an older, internally valid database backup unless a trusted external monotonic checkpoint is maintained. Key rotation and checkpoint anchoring are not part of v1.
