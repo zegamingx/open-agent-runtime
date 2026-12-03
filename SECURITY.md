@@ -25,7 +25,7 @@ Until a private security contact is configured, do not publish exploit details, 
 
 ## Current policy prototype
 
-The policy prototype supports a default-deny tool/action allowlist, capability matching, optional agent identity allowlists, and host-issued approvals bound to user, agent, tool, action, capability, and canonicalized JSON parameters. Approvals expire and are single-use. Audit events omit raw parameters and their reusable digest.
+The policy prototype supports a default-deny tool/action allowlist, capability matching, optional agent identity allowlists, and host-issued approvals bound to user, agent, tool, action, capability, and canonicalized JSON parameters. Approvals expire and are single-use. Each allow decision returns a deeply frozen authorizedAction snapshot, and downstream executors must use that snapshot rather than caller-owned mutable parameters. Audit events omit raw parameters and their reusable digest.
 
 This prototype does not execute tools. An allow decision is not sufficient to perform a side effect until the call is routed through a separately verified execution boundary.
 

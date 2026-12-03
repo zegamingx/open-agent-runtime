@@ -2,6 +2,7 @@ export {
   ApprovalLedger,
   PolicyEngine,
   type AuditEvent,
+  type AuthorizedAction,
   type AuthorizationRequest,
   type Capability,
   type JsonPrimitive,

@@ -38,7 +38,7 @@ Exit criteria: conformance tests pass in CI; invalid packages fail closed; examp
 - Enforce working-directory, filesystem, network, time, and resource limits where supported.
 - Add durable audit records and secret redaction.
 
-Current state: a TypeScript policy-engine prototype exists. It supports tool/action allowlisting, capability matching, optional per-agent allowlists, an in-memory approval ledger, canonical JSON parameter binding, expiry, single-use enforcement, and metadata-only audit events. Policy tests pass in remote CI. No tool executor, durable approval service, or OS sandbox is implemented. M2 remains open.
+Current state: a TypeScript policy-engine prototype supports tool/action allowlisting, capability matching, optional per-agent allowlists, an in-memory approval ledger, canonical JSON parameter binding, expiry, single-use enforcement, and metadata-only audit events. Each allow decision returns a deeply frozen authorizedAction snapshot created before asynchronous approval verification; downstream executors must consume this snapshot rather than caller-owned objects. Three new tests cover deep immutability, mutation during approval verification, and omission of snapshots on denied decisions. No tool executor, durable approval service, or OS sandbox is implemented. M2 remains open.
 
 Exit criteria: unauthorized actions are blocked; sensitive actions require parameter-bound approval; isolation and resource limits are tested at the OS boundary; audit events are durable and redact secrets.
 

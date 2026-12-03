@@ -191,3 +191,63 @@ test("sensitive capability cannot be configured as routine", () => {
     /write-sensitive actions must use sensitive risk/,
   );
 });
+
+
+test("returns a deeply frozen parameter snapshot for authorized routine actions", async () => {
+  const original = {
+    nested: { label: "original" },
+    tags: ["initial"],
+  };
+  const engine = makeEngine(new ApprovalLedger());
+  const decision = await engine.authorize(makeRequest({
+    toolId: "documents.read",
+    action: "get",
+    capability: "read",
+    parameters: original,
+  }), now);
+
+  assert.equal(decision.effect, "allow");
+  assert.ok(decision.authorizedAction);
+  const approved = decision.authorizedAction.parameters;
+  assert.equal(Object.isFrozen(approved), true);
+  assert.equal(Object.isFrozen(approved.nested), true);
+  assert.equal(Object.isFrozen(approved.tags), true);
+
+  original.nested.label = "changed after authorization";
+  original.tags.push("changed");
+  assert.deepEqual(approved, { nested: { label: "original" }, tags: ["initial"] });
+  assert.throws(() => { approved.nested.label = "tampered"; }, TypeError);
+});
+
+test("keeps approved parameters stable while sensitive approval verification awaits crypto", async () => {
+  const approvals = new ApprovalLedger();
+  const engine = makeEngine(approvals);
+  const parameters = {
+    title: "Approved title",
+    attendee: { email: "reviewer@example.test" },
+  };
+  const request = makeRequest({ parameters });
+  const approvalId = await approvals.issue(request, now + 60_000, now);
+  const authorization = engine.authorize({ ...request, approvalId }, now + 1);
+
+  // authorize() snapshots JSON synchronously before awaiting approval-digest verification.
+  parameters.title = "Mutated while authorization is pending";
+  parameters.attendee.email = "attacker@example.test";
+
+  const decision = await authorization;
+  assert.equal(decision.effect, "allow");
+  assert.deepEqual(decision.authorizedAction.parameters, {
+    title: "Approved title",
+    attendee: { email: "reviewer@example.test" },
+  });
+});
+
+test("does not expose an authorized action snapshot for denied decisions", async () => {
+  const engine = makeEngine(new ApprovalLedger());
+  const decision = await engine.authorize(makeRequest({
+    toolId: "shell.exec",
+    action: "run",
+  }), now);
+  assert.equal(decision.effect, "deny");
+  assert.equal(Object.hasOwn(decision, "authorizedAction"), false);
+});

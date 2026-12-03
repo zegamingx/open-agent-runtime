@@ -24,6 +24,7 @@ Duplicate tool/action registrations and unsupported capability/risk values are r
 7. For sensitive actions, return approval-required unless a host-issued approval reference is supplied.
 8. Consume approval only when user, agent, tool, action, capability, expiry, and canonicalized parameters match exactly.
 9. Mark the approval consumed before returning allow, preventing replay in the same runtime isolate.
+10. Return a deeply frozen authorizedAction snapshot containing the exact identity, tool, action, capability, and parameter values that passed authorization.
 
 ## Approval ownership
 
@@ -46,3 +47,12 @@ Audit events include request and identity metadata, tool/action identifiers, a d
 - Add adversarial tests for concurrency, malicious accessors/proxies, approval race conditions, and cross-agent authorization.
 
 An allow decision must never be treated as proof that a side effect executed or succeeded.
+
+
+## Immutable parameter snapshot and TOCTOU protection
+
+The policy engine copies the JSON parameter tree into a canonical JSON snapshot and deeply freezes the resulting object before it crosses an asynchronous boundary. For sensitive actions, approval verification uses that same snapshot. When the decision is allow, the decision contains an authorizedAction value with the immutable snapshot.
+
+A future executor must accept the policy decision and execute only the authorizedAction returned by that decision. It must not re-read parameters from the original model proposal, request object, mutable application state, or a second lookup. The snapshot is an in-process immutable value; it does not replace action-specific schema validation, OS isolation, or durable audit.
+
+The snapshot is returned only for allow decisions. Denied and approval-required decisions do not expose an authorizedAction.

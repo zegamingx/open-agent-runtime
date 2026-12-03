@@ -71,7 +71,7 @@ The runtime requires Node.js 26.14.0 or newer within the 26.x LTS line. Type str
 
 The TypeScript runtime provides a provider-neutral single-turn request contract, cancellation propagation, input/output budgets, response-shape checks, and an in-memory metadata-only event journal. The optional OpenAI Responses adapter uses the standard Fetch API, defaults to store: false, enforces HTTPS for remote endpoints, supports bounded timeouts, and keeps provider-specific payload parsing outside core contracts. Provider function calls remain untrusted proposals and fail closed because no verified executor is enabled. The journal is not durable and does not store conversation transcripts.
 
-The policy engine provides default-deny tool/action registration, capability matching, optional agent allowlists, and parameter-bound single-use approvals for sensitive actions. The approval ledger is in-memory only. Neither component is a production security boundary. They do not execute tools, persist approval state, isolate processes, filter network access, or enforce filesystem restrictions. See SECURITY.md, docs/security/tool-policy-v1.md, ADR-0008, ADR-0009, and docs/providers/openai-responses.md.
+The policy engine provides default-deny tool/action registration, capability matching, optional agent allowlists, and parameter-bound single-use approvals for sensitive actions. Each allow decision also carries an immutable, deeply frozen authorizedAction snapshot; downstream executors must use that snapshot rather than the caller-owned parameter object to prevent time-of-check/time-of-use mutation. The approval ledger is in-memory only. The policy engine is not a production security boundary: it does not execute tools, persist approval state, isolate processes, filter network access, or enforce filesystem restrictions. See SECURITY.md, docs/security/tool-policy-v1.md, ADR-0008, ADR-0009, ADR-0010, and docs/providers/openai-responses.md.
 
 ## Git object format
 
@@ -87,7 +87,7 @@ See docs/decisions/0006-git-object-format.md.
 |---|---|---|
 | M0 — Repository and architecture | Published; license remains undecided | Public SHA-256 repository; ADR-0007 selects TypeScript 7.0.2 and Node.js 26.14.0 |
 | M1 — Skill package contract | Implemented; CI passed | Python 3.11–3.14 matrix, 19 unit tests, and two example skill packages |
-| M2 — Security control plane | Initial prototype implemented; milestone open | Policy tests cover default deny, capability checks, approval binding, expiry, replay, and parameter validation |
+| M2 — Security control plane | Policy prototype hardened; milestone open | Immutable authorized-action parameter snapshots, default deny, parameter-bound approvals, expiry/replay, and TOCTOU regression tests |
 | M3 — Single-agent runtime | Single-turn runtime and first optional provider adapter implemented; milestone open | Provider contract, OpenAI Responses adapter with mocked-fetch tests, cancellation, budgets, metadata journal, and fail-closed tool-call handling |
 | M4–M9 | Not started | See ROADMAP.md |
 

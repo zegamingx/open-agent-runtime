@@ -26,7 +26,7 @@ A model response is not proof that an action succeeded. Tool results and state t
 
 Evaluate permissions before every invocation. Enforce filesystem, process, and network restrictions through OS-level isolation backends. Resolve secrets outside model context. Require explicit approval for sensitive writes. Record decisions and outcomes. Preserve provenance and trust labels.
 
-Current implementation: src/core/security/policy.ts contains a deterministic authorization prototype and an in-memory approval ledger. It is not an executor, persistent approval service, or operating-system sandbox. No tool may be executed solely because this prototype returned allow; a verified execution boundary is still required.
+Current implementation: src/core/security/policy.ts contains a deterministic authorization prototype and an in-memory approval ledger. An allow decision includes a deeply frozen authorizedAction snapshot so downstream code cannot substitute mutated caller-owned parameters after the policy check. It is not an executor, persistent approval service, or operating-system sandbox. No tool may be executed solely because this prototype returned allow; a verified execution boundary is still required.
 
 ### 2.4 Orchestration engine
 

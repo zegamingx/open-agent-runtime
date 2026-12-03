@@ -54,11 +54,24 @@ export interface AuditEvent {
   readonly approvalId?: string;
 }
 
+export interface AuthorizedAction {
+  readonly requestId: string;
+  readonly userId: string;
+  readonly agentId: string;
+  readonly toolId: string;
+  readonly action: string;
+  readonly capability: Capability;
+  readonly parameters: JsonValue;
+  readonly approvalId?: string;
+}
+
 export interface PolicyDecision {
   readonly effect: "allow" | "deny" | "approval-required";
   readonly code: string;
   readonly message: string;
   readonly auditEvent: AuditEvent;
+  /** Immutable parameter snapshot. Executors must use this, never the caller's original object. */
+  readonly authorizedAction?: AuthorizedAction;
 }
 
 function requireNonEmpty(value: string, label: string): void {
@@ -129,10 +142,28 @@ function canonicalize(value: JsonValue, ancestors: WeakSet<object>): string {
   }
 }
 
-async function digestParameters(parameters: JsonValue): Promise<string> {
+function freezeJson(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) {
+    for (const item of value) freezeJson(item);
+    return Object.freeze(value);
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const child of Object.values(value)) freezeJson(child);
+    return Object.freeze(value);
+  }
+  return value;
+}
+
+function snapshotJson(value: JsonValue): { readonly canonical: string; readonly value: JsonValue } {
+  const canonical = canonicalize(value, new WeakSet<object>());
+  const parsed = JSON.parse(canonical) as JsonValue;
+  return { canonical, value: freezeJson(parsed) };
+}
+
+async function digestCanonicalParameters(canonical: string): Promise<string> {
   const digest = await globalThis.crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(canonicalize(parameters, new WeakSet<object>())),
+    new TextEncoder().encode(canonical),
   );
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -170,14 +201,18 @@ export class ApprovalLedger {
       throw new RangeError("Approval expiry must be a future safe-integer timestamp");
     }
 
-    const parameterDigest = await digestParameters(request.parameters);
-    const approvalId = "apr_" + globalThis.crypto.randomUUID();
-    this.#records.set(approvalId, Object.freeze({
+    const binding = Object.freeze({
       userId: request.userId,
       agentId: request.agentId,
       toolId: request.toolId,
       action: request.action,
       capability: request.capability,
+    });
+    const { canonical } = snapshotJson(request.parameters);
+    const parameterDigest = await digestCanonicalParameters(canonical);
+    const approvalId = "apr_" + globalThis.crypto.randomUUID();
+    this.#records.set(approvalId, Object.freeze({
+      ...binding,
       parameterDigest,
       expiresAtMs,
     }));
@@ -202,7 +237,8 @@ export class ApprovalLedger {
 
     let digest: string;
     try {
-      digest = await digestParameters(request.parameters);
+      const { canonical } = snapshotJson(request.parameters);
+      digest = await digestCanonicalParameters(canonical);
     } catch {
       return { ok: false, code: "INVALID_PARAMETERS" };
     }
@@ -262,7 +298,7 @@ export class PolicyEngine {
     requireNonEmpty(request.toolId, "toolId");
     requireNonEmpty(request.action, "action");
 
-    const base = {
+    const base = Object.freeze({
       eventType: "tool.authorization" as const,
       requestId: request.requestId,
       timestampMs: nowMs,
@@ -270,8 +306,8 @@ export class PolicyEngine {
       agentId: request.agentId,
       toolId: request.toolId,
       action: request.action,
-    };
-    const policy = this.#actions.get(JSON.stringify([request.toolId, request.action]));
+    });
+    const policy = this.#actions.get(JSON.stringify([base.toolId, base.action]));
 
     if (policy === undefined) {
       return this.#decision("deny", "TOOL_ACTION_NOT_REGISTERED",
@@ -285,43 +321,77 @@ export class PolicyEngine {
     }
     if (
       policy.allowedAgentIds !== undefined &&
-      !policy.allowedAgentIds.includes(request.agentId)
+      !policy.allowedAgentIds.includes(base.agentId)
     ) {
       return this.#decision("deny", "AGENT_NOT_ALLOWED",
         "This agent identity is not permitted to invoke the requested action.",
         { ...base, decision: "deny", code: "AGENT_NOT_ALLOWED" });
     }
 
+    let parameterSnapshot: JsonValue;
     try {
-      canonicalize(request.parameters, new WeakSet<object>());
+      parameterSnapshot = snapshotJson(request.parameters).value;
     } catch {
       return this.#decision("deny", "INVALID_PARAMETERS",
         "Tool parameters must be finite, acyclic JSON values using plain objects and arrays.",
         { ...base, decision: "deny", code: "INVALID_PARAMETERS" });
     }
 
+    // Copy every caller-owned field before the first asynchronous boundary.
+    const stableRequest: AuthorizationRequest = Object.freeze({
+      requestId: base.requestId,
+      userId: base.userId,
+      agentId: base.agentId,
+      toolId: base.toolId,
+      action: base.action,
+      capability: request.capability,
+      parameters: parameterSnapshot,
+      ...(request.approvalId === undefined ? {} : { approvalId: request.approvalId }),
+    });
+
     if (policy.risk === "sensitive") {
-      if (request.approvalId === undefined) {
+      if (stableRequest.approvalId === undefined) {
         return this.#decision("approval-required", "APPROVAL_REQUIRED",
           "This action requires explicit user approval bound to its exact parameters.",
           { ...base, decision: "approval-required", code: "APPROVAL_REQUIRED" });
       }
-      const result = await this.#approvals.consume(request.approvalId, request, nowMs);
+      const result = await this.#approvals.consume(
+        stableRequest.approvalId,
+        stableRequest,
+        nowMs,
+      );
       if (!result.ok) {
         return this.#decision("deny", result.code,
           "The approval is missing, expired, already used, or does not match this exact action.",
-          { ...base, decision: "deny", code: result.code, approvalId: request.approvalId });
+          { ...base, decision: "deny", code: result.code, approvalId: stableRequest.approvalId });
       }
-    } else if (request.approvalId !== undefined) {
+    } else if (stableRequest.approvalId !== undefined) {
       return this.#decision("deny", "UNEXPECTED_APPROVAL_REFERENCE",
         "Routine actions must not carry a sensitive-write approval reference.",
-        { ...base, decision: "deny", code: "UNEXPECTED_APPROVAL_REFERENCE", approvalId: request.approvalId });
+        { ...base, decision: "deny", code: "UNEXPECTED_APPROVAL_REFERENCE", approvalId: stableRequest.approvalId });
     }
 
+    const authorizedAction: AuthorizedAction = Object.freeze({
+      requestId: stableRequest.requestId,
+      userId: stableRequest.userId,
+      agentId: stableRequest.agentId,
+      toolId: stableRequest.toolId,
+      action: stableRequest.action,
+      capability: stableRequest.capability,
+      parameters: parameterSnapshot,
+      ...(stableRequest.approvalId === undefined ? {} : { approvalId: stableRequest.approvalId }),
+    });
+
     return this.#decision("allow", "AUTHORIZED",
-      "The tool action satisfies the configured authorization policy.",
-      { ...base, decision: "allow", code: "AUTHORIZED",
-        ...(request.approvalId === undefined ? {} : { approvalId: request.approvalId }) });
+      "The tool action is registered and its immutable parameter snapshot satisfies the configured policy.",
+      {
+        ...base,
+        decision: "allow",
+        code: "AUTHORIZED",
+        ...(stableRequest.approvalId === undefined ? {} : { approvalId: stableRequest.approvalId }),
+      },
+      authorizedAction,
+    );
   }
 
   #decision(
@@ -329,12 +399,14 @@ export class PolicyEngine {
     code: string,
     message: string,
     auditEvent: AuditEvent,
+    authorizedAction?: AuthorizedAction,
   ): PolicyDecision {
     return Object.freeze({
       effect,
       code,
       message,
       auditEvent: Object.freeze(auditEvent),
+      ...(authorizedAction === undefined ? {} : { authorizedAction }),
     });
   }
 }
