@@ -30,7 +30,7 @@ Current implementation: src/core/security/policy.ts provides default-deny author
 
 ### 2.4 Orchestration engine
 
-Represent requests as task graphs with dependencies. Allocate isolated workspaces to agents that can modify files. Support bounded parallel execution, cancellation, retries, and recovery. Validate proposed changes before integration. Enforce per-agent limits for steps, tokens, time, tools, and resource consumption.
+Represent requests as validated task DAGs. The current TaskGraphScheduler bounds concurrency, runtime, input/output bytes, attempts, and cancellation. It allocates a private workspace per attempt through a host-only resolver; downstream nodes receive outputs only after independent review and optional host-controlled promotion. Retry decisions are host-owned and disabled by default. SqliteTaskGraphJournal authenticates append-only lifecycle metadata using an external HMAC key. The scheduler currently runs in one process and does not yet reconstruct encrypted node outputs after process restart or coordinate distributed workers.
 
 ### 2.5 Reasoning engine
 

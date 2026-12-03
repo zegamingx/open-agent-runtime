@@ -147,3 +147,42 @@ export {
   type RecoveryAuditReader,
   TaskRecoveryError,
 } from "./runtime/recovery.ts";
+
+
+export {
+  validateTaskGraph,
+  type TaskGraph,
+  type TaskGraphNode,
+  type TaskNodeStatus,
+  type ValidatedTaskGraph,
+} from "./core/orchestrator/task-graph.ts";
+
+export {
+  TaskGraphScheduler,
+  type TaskGraphSchedulerOptions,
+  type TaskGraphResult,
+  type TaskNodeExecutionSummary,
+  type TaskNodeContext,
+  type TaskReviewRequest,
+  type TaskReviewResult,
+  type TaskPromoteRequest,
+  type TaskResultPromoter,
+  type TaskWorkspace,
+  type TaskWorkspaceManager,
+} from "./core/orchestrator/task-graph-scheduler.ts";
+
+export {
+  FileSystemTaskWorkspaceManager,
+  type FileSystemTaskWorkspaceManagerOptions,
+} from "./core/orchestrator/filesystem-task-workspace-manager.ts";
+
+export {
+  InMemoryTaskGraphJournal,
+  SqliteTaskGraphJournal,
+  TaskGraphJournalIntegrityError,
+  type TaskGraphEvent,
+  type TaskGraphEventInput,
+  type TaskGraphEventType,
+  type TaskGraphJournal,
+  type SqliteTaskGraphJournalOptions,
+} from "./core/orchestrator/task-graph-journal.ts";
