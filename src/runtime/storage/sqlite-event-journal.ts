@@ -763,7 +763,7 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
     }
     for (const trigger of triggers) {
       const definition = expected.get(trigger.name);
-      const normalizedSql = trigger.sql?.replace(/\\s+/g, " ").trim().replace(/;$/, "").toLowerCase();
+      const normalizedSql = trigger.sql?.replace(/\s+/g, " ").trim().replace(/;$/, "").toLowerCase();
       if (
         definition === undefined ||
         trigger.tbl_name !== definition.table ||
