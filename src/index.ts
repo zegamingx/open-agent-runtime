@@ -102,3 +102,19 @@ export {
   type RuntimeSessionSummary,
   type SqliteRuntimeEventJournalOptions,
 } from "./runtime/storage/sqlite-event-journal.ts";
+
+export {
+  ConversationConflictError,
+  ConversationIntegrityError,
+  SqliteConversationStore,
+  type ConversationCheckpointInput,
+  type ConversationIdentity,
+  type CreateConversationInput,
+  type CreateTaskInput,
+  type SqliteConversationStoreOptions,
+  type StoredConversation,
+  type StoredTask,
+  type StoredTaskPhase,
+  type StoredTaskStatus,
+  type TaskReadOptions,
+} from "./runtime/storage/sqlite-conversation-store.ts";
