@@ -68,6 +68,7 @@ const SCHEMA_VERSION = 1;
 const ZERO_HASH = "0".repeat(64);
 const MIN_KEY_BYTES = 32;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
+const MAX_SQLITE_BUSY_TIMEOUT_MS = 2_147_483_647;
 const MAX_ID_LENGTH = 256;
 const MAX_PAGE_SIZE = 1_000;
 const EVENT_TYPES: readonly RuntimeEventType[] = [
@@ -84,6 +85,7 @@ const FAILURE_CODES = new Set([
   "PROVIDER_PROTOCOL_ERROR",
   "OUTPUT_LIMIT_EXCEEDED",
   "TOOL_EXECUTION_NOT_AVAILABLE",
+  "JOURNAL_FAILURE",
 ]);
 const FINISH_REASONS = new Set([
   "stop",
@@ -140,8 +142,7 @@ function requireNonEmpty(value: string, label: string, maxLength = MAX_ID_LENGTH
     typeof value !== "string" ||
     value.trim().length === 0 ||
     value.includes("\u0000") ||
-    value.length > maxLength ||
-    !/^[A-Za-z0-9][A-Za-z0-9._:@/+!-]*$/.test(value)
+    value.length > maxLength
   ) {
     throw new TypeError(label + " must be a non-empty string within its length limit");
   }
@@ -208,18 +209,26 @@ function normalizeEventData(
   if (prototype !== Object.prototype && prototype !== null) {
     throw new TypeError("Runtime event data must not have a custom prototype");
   }
-  const data = value as Record<string, unknown>;
   const ownKeys = Reflect.ownKeys(value);
   if (ownKeys.some((key) => typeof key !== "string")) {
     throw new TypeError("Runtime event data must not contain symbol keys");
   }
+
   const keys = (ownKeys as string[]).sort();
+  const values: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const key of keys) {
-    const descriptor = Object.getOwnPropertyDescriptor(data, key);
-    if (descriptor === undefined || !("value" in descriptor)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (
+      descriptor === undefined ||
+      descriptor.enumerable !== true ||
+      !("value" in descriptor)
+    ) {
       throw new TypeError("Runtime event data must use enumerable data properties only");
     }
+    // Capture the descriptor value once. Never re-read a Proxy-backed source property.
+    values[key] = descriptor.value;
   }
+
   const requireExactKeys = (expected: readonly string[]): void => {
     const expectedKeys = [...expected].sort();
     if (
@@ -233,64 +242,105 @@ function normalizeEventData(
   switch (type) {
     case "run.started": {
       requireExactKeys(["inputCharacters", "hasSystemInstruction"]);
-      if (typeof data["hasSystemInstruction"] !== "boolean") {
+      const inputCharacters = requireCount(values["inputCharacters"], "inputCharacters");
+      const hasSystemInstruction = values["hasSystemInstruction"];
+      if (typeof hasSystemInstruction !== "boolean") {
         throw new TypeError("hasSystemInstruction must be a boolean");
       }
-      return Object.freeze({
-        inputCharacters: requireCount(data["inputCharacters"], "inputCharacters"),
-        hasSystemInstruction: data["hasSystemInstruction"],
-      });
+      return Object.freeze({ inputCharacters, hasSystemInstruction });
     }
     case "provider.requested": {
       requireExactKeys(["messageCount"]);
-      const messageCount = requireCount(data["messageCount"], "messageCount");
+      const messageCount = requireCount(values["messageCount"], "messageCount");
       if (messageCount < 1) throw new RangeError("messageCount must be at least one");
       return Object.freeze({ messageCount });
     }
     case "provider.responded": {
       requireExactKeys(["outputCharacters", "finishReason", "proposedToolCalls"]);
-      if (typeof data["finishReason"] !== "string" || !FINISH_REASONS.has(data["finishReason"])) {
+      const outputCharacters = requireCount(values["outputCharacters"], "outputCharacters");
+      const finishReason = values["finishReason"];
+      const proposedToolCalls = requireCount(values["proposedToolCalls"], "proposedToolCalls");
+      if (typeof finishReason !== "string" || !FINISH_REASONS.has(finishReason)) {
         throw new TypeError("finishReason is not supported");
       }
-      return Object.freeze({
-        outputCharacters: requireCount(data["outputCharacters"], "outputCharacters"),
-        finishReason: data["finishReason"],
-        proposedToolCalls: requireCount(data["proposedToolCalls"], "proposedToolCalls"),
-      });
+      return Object.freeze({ outputCharacters, finishReason, proposedToolCalls });
     }
     case "run.completed": {
       requireExactKeys(["durationMs", "outputCharacters"]);
-      return Object.freeze({
-        durationMs: requireCount(data["durationMs"], "durationMs"),
-        outputCharacters: requireCount(data["outputCharacters"], "outputCharacters"),
-      });
+      const durationMs = requireCount(values["durationMs"], "durationMs");
+      const outputCharacters = requireCount(values["outputCharacters"], "outputCharacters");
+      return Object.freeze({ durationMs, outputCharacters });
     }
     case "run.failed": {
       requireExactKeys(["failureCode"]);
-      if (typeof data["failureCode"] !== "string" || !FAILURE_CODES.has(data["failureCode"])) {
+      const failureCode = values["failureCode"];
+      if (typeof failureCode !== "string" || !FAILURE_CODES.has(failureCode)) {
         throw new TypeError("failureCode is not a supported runtime failure code");
       }
-      return Object.freeze({ failureCode: data["failureCode"] });
+      return Object.freeze({ failureCode });
     }
   }
 }
 
 function normalizeEvent(event: Omit<RuntimeEvent, "sequence">): Omit<RuntimeEvent, "sequence"> {
-  if (event === null || typeof event !== "object") {
-    throw new TypeError("Runtime event must be an object");
+  if (event === null || typeof event !== "object" || Array.isArray(event)) {
+    throw new TypeError("Runtime event must be a plain object");
   }
-  if (!EVENT_TYPES.includes(event.type)) {
+  const prototype = Object.getPrototypeOf(event);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("Runtime event must not have a custom prototype");
+  }
+
+  const ownKeys = Reflect.ownKeys(event);
+  if (ownKeys.some((key) => typeof key !== "string")) {
+    throw new TypeError("Runtime event must not contain symbol keys");
+  }
+  const keys = (ownKeys as string[]).sort();
+  const expectedKeys = [
+    "agentId",
+    "data",
+    "eventId",
+    "occurredAtMs",
+    "providerId",
+    "sessionId",
+    "type",
+    "userId",
+  ];
+  if (
+    keys.length !== expectedKeys.length ||
+    keys.some((key, index) => key !== expectedKeys[index])
+  ) {
+    throw new TypeError("Runtime event does not match the lifecycle event contract");
+  }
+
+  const values: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(event, key);
+    if (
+      descriptor === undefined ||
+      descriptor.enumerable !== true ||
+      !("value" in descriptor)
+    ) {
+      throw new TypeError("Runtime event must use enumerable data properties only");
+    }
+    values[key] = descriptor.value;
+  }
+
+  const typeValue = values["type"];
+  if (typeof typeValue !== "string" || !EVENT_TYPES.includes(typeValue as RuntimeEventType)) {
     throw new TypeError("Runtime event type is not supported");
   }
+  const type = typeValue as RuntimeEventType;
+
   return Object.freeze({
-    eventId: requireNonEmpty(event.eventId, "eventId"),
-    occurredAtMs: requireTimestamp(event.occurredAtMs, "occurredAtMs"),
-    type: event.type,
-    sessionId: requireNonEmpty(event.sessionId, "sessionId"),
-    userId: requireNonEmpty(event.userId, "userId"),
-    agentId: requireNonEmpty(event.agentId, "agentId"),
-    providerId: requireNonEmpty(event.providerId, "providerId"),
-    data: normalizeEventData(event.type, event.data),
+    eventId: requireNonEmpty(values["eventId"], "eventId"),
+    occurredAtMs: requireTimestamp(values["occurredAtMs"] as number, "occurredAtMs"),
+    type,
+    sessionId: requireNonEmpty(values["sessionId"], "sessionId"),
+    userId: requireNonEmpty(values["userId"], "userId"),
+    agentId: requireNonEmpty(values["agentId"], "agentId"),
+    providerId: requireNonEmpty(values["providerId"], "providerId"),
+    data: normalizeEventData(type, values["data"]),
   });
 }
 
@@ -363,6 +413,9 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
     if (!isAbsolute(options.databasePath)) {
       throw new TypeError("databasePath must be absolute");
     }
+    if (options.databasePath !== options.databasePath.trim()) {
+      throw new TypeError("databasePath must not contain leading or trailing whitespace");
+    }
     if (options.eventKey.byteLength < MIN_KEY_BYTES) {
       throw new RangeError("eventKey must contain at least 32 bytes");
     }
@@ -370,8 +423,14 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
     let database: InstanceType<typeof Database> | undefined;
     try {
       const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
-      if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 1) {
-        throw new RangeError("busyTimeoutMs must be a positive safe integer");
+      if (
+        !Number.isSafeInteger(busyTimeoutMs) ||
+        busyTimeoutMs < 1 ||
+        busyTimeoutMs > MAX_SQLITE_BUSY_TIMEOUT_MS
+      ) {
+        throw new RangeError(
+          "busyTimeoutMs must be an integer from 1 through " + String(MAX_SQLITE_BUSY_TIMEOUT_MS),
+        );
       }
 
       const parentDirectory = dirname(options.databasePath);
@@ -413,6 +472,7 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
       // A database can be modified externally after construction; never append
       // new events to a journal that has become invalid while this instance is open.
       this.#verifyIntegrity();
+      this.#verifyExpectedTriggers();
 
       const head = this.#database.prepare(
         "SELECT sequence, event_hash, head_mac FROM runtime_event_journal_head WHERE singleton = 1",
@@ -436,7 +496,7 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
       }
       const eventHash = this.#eventHash(nextSequence, head.event_hash, normalized.eventId, eventJson);
       const headMac = this.#headMac(nextSequence, eventHash);
-      this.#database.prepare(
+      const insertResult = this.#database.prepare(
         "INSERT INTO runtime_event_journal_events (" +
           "sequence, event_id, occurred_at_ms, event_type, session_id, user_id, " +
           "agent_id, provider_id, event_json, previous_hash, event_hash" +
@@ -454,10 +514,17 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
         head.event_hash,
         eventHash,
       );
-      this.#database.prepare(
+      if (insertResult.changes !== 1) {
+        throw new RuntimeEventIntegrityError("Runtime event insert did not write exactly one row");
+      }
+
+      const updateResult = this.#database.prepare(
         "UPDATE runtime_event_journal_head SET sequence = ?, event_hash = ?, head_mac = ? " +
           "WHERE singleton = 1",
       ).run(nextSequence, eventHash, headMac);
+      if (updateResult.changes !== 1) {
+        throw new RuntimeEventIntegrityError("Runtime event journal head update did not write exactly one row");
+      }
       return Object.freeze({ ...normalized, sequence: nextSequence });
     });
     return transaction.immediate() as RuntimeEvent;
@@ -631,10 +698,17 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
     }
     const transaction = this.#database.transaction(() => {
       this.#database.exec(CREATE_SCHEMA_SQL);
+      this.#verifyExpectedTriggers();
+
       const existingHead = this.#database.prepare(
         "SELECT sequence, event_hash, head_mac FROM runtime_event_journal_head WHERE singleton = 1",
       ).get() as EventHeadRow | undefined;
       if (existingHead === undefined) {
+        if (version !== 0) {
+          throw new RuntimeEventIntegrityError(
+            "Initialized runtime event journal is missing its authenticated head",
+          );
+        }
         const eventCount = this.#database.prepare(
           "SELECT COUNT(*) AS count FROM runtime_event_journal_events",
         ).get() as { readonly count: number };
@@ -651,6 +725,49 @@ export class SqliteRuntimeEventJournal implements RuntimeEventJournal {
       this.#database.pragma("user_version = " + String(SCHEMA_VERSION));
     });
     transaction.exclusive();
+  }
+
+  #verifyExpectedTriggers(): void {
+    const triggers = this.#database.prepare(
+      "SELECT name, tbl_name, sql FROM sqlite_master " +
+        "WHERE type = 'trigger' AND tbl_name IN (?, ?)",
+    ).all("runtime_event_journal_events", "runtime_event_journal_head") as Array<{
+      readonly name: string;
+      readonly tbl_name: string;
+      readonly sql: string | null;
+    }>;
+    const expected = new Map<string, { readonly table: string; readonly sql: string }>([
+      [
+        "runtime_event_journal_no_update",
+        {
+          table: "runtime_event_journal_events",
+          sql: "create trigger runtime_event_journal_no_update before update on " +
+            "runtime_event_journal_events begin select raise(abort, 'runtime journal events are append-only'); end",
+        },
+      ],
+      [
+        "runtime_event_journal_no_delete",
+        {
+          table: "runtime_event_journal_events",
+          sql: "create trigger runtime_event_journal_no_delete before delete on " +
+            "runtime_event_journal_events begin select raise(abort, 'runtime journal events are append-only'); end",
+        },
+      ],
+    ]);
+    if (triggers.length !== expected.size) {
+      throw new RuntimeEventIntegrityError("Runtime event journal has unexpected write triggers");
+    }
+    for (const trigger of triggers) {
+      const definition = expected.get(trigger.name);
+      const normalizedSql = trigger.sql?.replace(/\\s+/g, " ").trim().replace(/;$/, "").toLowerCase();
+      if (
+        definition === undefined ||
+        trigger.tbl_name !== definition.table ||
+        normalizedSql !== definition.sql
+      ) {
+        throw new RuntimeEventIntegrityError("Runtime event journal write trigger definition is invalid");
+      }
+    }
   }
 
   #eventHash(sequence: number, previousHash: string, eventId: string, eventJson: string): string {
