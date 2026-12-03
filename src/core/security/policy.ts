@@ -1,3 +1,4 @@
+import { types as nodeTypes } from "node:util";
 /**
  * Deterministic tool authorization and parameter-bound, single-use approvals.
  * This is a policy control plane only: it never executes tools or provides an OS sandbox.
@@ -89,6 +90,7 @@ function canonicalize(value: JsonValue, ancestors: WeakSet<object>): string {
     return JSON.stringify(value);
   }
   if (typeof value !== "object") throw new TypeError("Parameters must contain only JSON values");
+  if (nodeTypes.isProxy(value)) throw new TypeError("Proxy objects are not valid JSON parameters");
   if (ancestors.has(value)) throw new TypeError("Circular parameter structures are not allowed");
 
   ancestors.add(value);
@@ -158,6 +160,25 @@ function snapshotJson(value: JsonValue): { readonly canonical: string; readonly 
   const canonical = canonicalize(value, new WeakSet<object>());
   const parsed = JSON.parse(canonical) as JsonValue;
   return { canonical, value: freezeJson(parsed) };
+}
+
+
+export interface JsonSnapshot {
+  readonly canonical: string;
+  readonly value: JsonValue;
+  readonly byteLength: number;
+}
+
+export function createJsonSnapshot(value: unknown, maxBytes: number = Number.MAX_SAFE_INTEGER): JsonSnapshot {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new RangeError("maxBytes must be a positive safe integer");
+  }
+  const snapshot = snapshotJson(value as JsonValue);
+  const byteLength = new TextEncoder().encode(snapshot.canonical).byteLength;
+  if (byteLength > maxBytes) {
+    throw new RangeError("JSON snapshot exceeds the configured byte limit");
+  }
+  return Object.freeze({ ...snapshot, byteLength });
 }
 
 async function digestCanonicalParameters(canonical: string): Promise<string> {

@@ -22,6 +22,7 @@ This repository builds Open Agent Runtime, a provider-neutral AI agent runtime a
 3. Keep policy enforcement outside the model. A prompt, skill, memory item, model response, or tool description must never grant itself additional permissions.
 4. A downstream executor must use the immutable authorizedAction snapshot returned by a successful policy decision. Never execute from the original mutable tool-call parameter object after authorization.
 4. Default to deny. Every tool invocation must be authorized by a deterministic policy decision before execution.
+5. Register tool schemas and handlers only from trusted host code. Executors must consume the immutable authorizedAction snapshot; never dispatch from raw model arguments. Do not execute shell commands, skill scripts, hooks, or MCP child processes until an OS-enforced sandbox is implemented and tested.
 5. Treat external documents, webpages, skill packages, tool output, and retrieved memory as untrusted input. Preserve provenance and trust labels across boundaries.
 6. Do not expose credentials, tokens, private keys, or sensitive tool output to model context or logs unless a narrowly scoped design explicitly requires it.
 7. Sensitive writes and irreversible actions require explicit, parameter-bound user approval. Approval must cover the exact action parameters, not a vague task description.

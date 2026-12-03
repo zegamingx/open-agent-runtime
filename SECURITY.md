@@ -34,3 +34,8 @@ This prototype does not execute tools. An allow decision is not sufficient to pe
 The security model is informed by the OWASP Top 10 for Agentic Applications 2026. Map each applicable ASI category to a concrete control, test, and residual-risk statement before production use.
 
 Reference: https://genai.owasp.org/top-10-for-agentic-applications-2026/
+
+
+## Trusted tool executor prototype
+
+The host-owned ToolRegistry and ToolExecutor accept only trusted in-process handlers registered by the application. Each action has a strict JSON Schema. The executor validates a detached immutable argument snapshot, invokes the policy engine, writes a metadata-only authorization event before dispatch, and passes only authorizedAction.parameters to the handler. It rejects arbitrary scripts, shells, hooks, and MCP child processes. The current audit sink and approval ledger are in-memory and are not production-grade durable stores. The executor is not an OS sandbox; registered handlers can access host resources and therefore must remain reviewed trusted code.

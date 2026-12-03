@@ -56,3 +56,12 @@ The policy engine copies the JSON parameter tree into a canonical JSON snapshot 
 A future executor must accept the policy decision and execute only the authorizedAction returned by that decision. It must not re-read parameters from the original model proposal, request object, mutable application state, or a second lookup. The snapshot is an in-process immutable value; it does not replace action-specific schema validation, OS isolation, or durable audit.
 
 The snapshot is returned only for allow decisions. Denied and approval-required decisions do not expose an authorizedAction.
+
+
+## Trusted host tool execution
+
+The first ToolRegistry/ToolExecutor implementation accepts only trusted in-process host handlers. The host registers the action schema and capability. Ajv compiles synchronous schemas in strict mode with coercion, default insertion, additional-property removal, format evaluation, and asynchronous validation disabled. The schema root must declare type: object.
+
+Model-proposed arguments are snapshotted and validated before the policy decision. The handler receives only the deeply frozen authorizedAction.parameters from an allow decision.
+
+The executor writes metadata-only authorization audit information before dispatch. Audit failure prevents handler invocation. A completion-audit failure after handler execution is reported as an uncertain outcome, not success. The current sink is in-memory only. Arbitrary host processes, scripts, hooks, and MCP servers remain disabled; this executor is not an OS sandbox.

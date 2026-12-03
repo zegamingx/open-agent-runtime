@@ -251,3 +251,17 @@ test("does not expose an authorized action snapshot for denied decisions", async
   assert.equal(decision.effect, "deny");
   assert.equal(Object.hasOwn(decision, "authorizedAction"), false);
 });
+
+
+test("rejects Proxy-backed parameter objects before reading their properties", async () => {
+  let trapCalls = 0;
+  const proxied = new Proxy({ value: 1 }, {
+    ownKeys() { trapCalls += 1; return ["value"]; },
+    getPrototypeOf() { trapCalls += 1; return Object.prototype; },
+  });
+  const engine = makeEngine(new ApprovalLedger());
+  const decision = await engine.authorize(makeRequest({ parameters: proxied }), now);
+  assert.equal(decision.effect, "deny");
+  assert.equal(decision.code, "INVALID_PARAMETERS");
+  assert.equal(trapCalls, 0);
+});
