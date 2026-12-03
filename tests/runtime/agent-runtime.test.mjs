@@ -124,7 +124,7 @@ test("persists encrypted session state and checkpoints before each tool side eff
     assert.deepEqual(conversation.messages.map((message) => message.role), [
       "system", "user", "assistant", "tool", "assistant",
     ]);
-    assert.equal(conversation.messages[2].content.includes("private tool result"), true);
+    assert.equal(conversation.messages[3].content.includes("private tool result"), true);
   } finally {
     store.close();
   }
