@@ -63,7 +63,7 @@ test("routes low-complexity work through the bounded direct path", async () => {
 });
 
 test("routes dependent tasks through a bounded sequential plan", async () => {
-  assert.equal(classifyReasoningTask(task({ estimatedSteps: 4, dependencyCount: 1 })), "plan");
+  assert.equal(classifyReasoningTask(task({ estimatedSteps: 4, dependencyCount: 1 }).signals), "plan");
   const seenContexts = [];
   const router = new ReasoningRouter(engine({
     executeStep: async (_task, step, previous) => {
@@ -80,7 +80,7 @@ test("routes dependent tasks through a bounded sequential plan", async () => {
 });
 
 test("routes ambiguous tasks through bounded candidate voting with deterministic tie handling", async () => {
-  assert.equal(classifyReasoningTask(task({ ambiguity: 0.8 })), "vote");
+  assert.equal(classifyReasoningTask(task({ ambiguity: 0.8 }).signals), "vote");
   let generated = 0;
   const router = new ReasoningRouter(engine({
     generateCandidate: async (_task, index) => {
@@ -153,10 +153,10 @@ test("compares paired quality, latency, token, and cost metrics without overstat
     ],
   );
   assert.equal(report.qualityImproved, true);
-  assert.ok(Math.abs(report.qualityGain - 0.2) < 1e-9);
+  assert.equal(report.qualityGain, 0.2);
   assert.equal(report.latencyChangeRatio, 4 / 3);
-  assert.ok(Math.abs(report.tokenChangeRatio - (135 / 110)) < 1e-9);
-  assert.ok(Math.abs(report.costChangeRatio - (145 / 110)) < 1e-9);
+  assert.equal(report.tokenChangeRatio, 1.2);
+  assert.equal(report.costChangeRatio, 1.25);
   assert.throws(() => compareReasoningMetrics(
     [{ taskId: "a", qualityScore: 0.4, latencyMs: 1, tokensUsed: 1, costMicros: 1 }],
     [{ taskId: "b", qualityScore: 0.5, latencyMs: 1, tokensUsed: 1, costMicros: 1 }],

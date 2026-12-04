@@ -117,6 +117,8 @@ Exit criteria: candidate promotion is reproducible, auditable, and cannot alter 
 - Add CLI and desktop integrations.
 - Evaluate Linux/ESP32 edge adapters separately.
 
+Current implementation: Muse workflow profiles are versioned, validated, and delegated through the existing AgentRuntime without introducing a Muse SDK dependency. The CLI adapter has a strict argument grammar and cannot execute shell commands. The desktop bridge uses a versioned request/response envelope, strict field allowlisting, sanitized errors, and omits internal provider transcripts. Linux edge support includes a real Unix-domain socket transport with private path/permission checks, length framing, timeout, and cancellation. ESP32 edge support includes a bounded serial transport contract that reassembles partial frames, serializes requests, and leaves serial-port lifecycle to the host. Both edge profiles negotiate a restricted text-generation capability set; arbitrary shell/tool execution is not part of the protocol. The MCP SDK has been moved to an optional dependency and is dynamically loaded only when the default MCP factory is used, so importing and using the core does not load vendor SDKs. CI exercises CLI/Muse/desktop contracts, a local Unix socket exchange, an ESP32 serial-port fake, protocol limits, and optional provider boundaries. Physical ESP32 testing and host-specific Muse/desktop packaging remain deployment responsibilities; no hardware or desktop application is bundled into the portable runtime.
+
 Exit criteria: integrations remain optional; the core runtime works when all vendor adapters are absent.
 
 ## Release policy

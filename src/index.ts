@@ -224,3 +224,86 @@ export {
   type ReasoningSignals,
   type ReasoningTask,
 } from "./core/reasoning/reasoning-router.ts";
+
+
+export {
+  SkillEvaluationBudgetError,
+  SkillEvaluator,
+  createSkillCandidate,
+  normalizeSkillCandidate,
+  normalizeSkillCandidateDraft,
+  verifySkillEvaluationReport,
+  type SkillCandidate,
+  type SkillCandidateDraft,
+  type SkillEvaluationCase,
+  type SkillEvaluationDecision,
+  type SkillEvaluationJudge,
+  type SkillEvaluationOutput,
+  type SkillEvaluationReport,
+  type SkillEvaluationRunner,
+  type SkillEvaluationSuite,
+  type SkillEvaluationSuiteKind,
+  type SkillEvaluatorOptions,
+  type SkillProviderEvaluationSummary,
+  type SkillSuiteEvaluationSummary,
+} from "./core/evaluation/skill-evaluator.ts";
+
+export {
+  SkillEvolutionCoordinator,
+  SkillPromotionOutcomeUncertainError,
+  SkillPromotionRejectedError,
+  type ImmutableSkillPromotionStore,
+  type SkillCandidateGenerationRequest,
+  type SkillCandidateGenerator,
+  type SkillEvolutionAudit,
+  type SkillEvolutionAuditEvent,
+  type SkillEvolutionCoordinatorOptions,
+  type SkillEvolutionRepository,
+  type SkillPromotionApproval,
+  type SkillPromotionApprovalVerifier,
+  type SkillPromotionGate,
+  type SkillPromotionRequest,
+} from "./core/evolution/skill-evolution.ts";
+
+export {
+  SkillEvolutionStoreIntegrityError,
+  SqliteSkillEvolutionStore,
+  type SqliteSkillEvolutionStoreOptions,
+} from "./core/evolution/sqlite-skill-evolution-store.ts";
+
+
+export {
+  MuseWorkflowAdapter,
+  validateMuseRuntimeConfiguration,
+  type MuseRuntimeConfiguration,
+  type MuseWorkflowDefinition,
+  type MuseWorkflowInvocation,
+  type MuseWorkflowResult,
+} from "./adapters/muse/muse-workflow-adapter.ts";
+
+export {
+  OarCliAdapter,
+  OAR_CLI_HELP,
+  parseOarCliRunOptions,
+  type OarCliRunOptions,
+} from "./adapters/cli/oar-cli-adapter.ts";
+
+export {
+  DesktopRuntimeBridge,
+  type DesktopBridgeResponse,
+  type DesktopRunRequest,
+  type DesktopRunResult,
+} from "./adapters/desktop/desktop-runtime-bridge.ts";
+
+export {
+  EdgeProtocolError,
+  Esp32EdgeAdapter,
+  Esp32SerialTransport,
+  LinuxEdgeAdapter,
+  LinuxUnixSocketTransport,
+  type EdgeGenerationResult,
+  type EdgePeerCapabilities,
+  type EdgePlatform,
+  type EdgeSerialPort,
+  type EdgeTransport,
+} from "./adapters/edge/edge-adapters.ts";

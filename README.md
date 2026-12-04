@@ -100,7 +100,9 @@ See docs/decisions/0006-git-object-format.md.
 | M4 — Provider and MCP interoperability | Implemented prototype; remote CI pending | OpenAI/Anthropic adapters share AgentRuntime contract; MCP v2 gateway discovers capabilities and emits only host-allowlisted ToolRegistry registrations; mock integration tests cover both providers and policy-gated MCP dispatch |
 | M5 — Orchestration | Bounded local scheduler prototype implemented; durable cross-process recovery remains open | Validated DAG, isolated per-attempt workspaces, bounded concurrency/budgets, independent review gate, explicit host retry policy, write-ahead lifecycle journal, HMAC integrity tests |
 | M6 — Scoped memory | Encrypted local storage and deterministic retrieval prototype implemented; CI pending | AES-256-GCM payload encryption, external HMAC audit chain, owner/agent/scope isolation, provenance, expiry, versioned correction/deletion, lexical retrieval and tamper tests |
-| M7–M9 | Not started | See ROADMAP.md |
+| M7 — Selective reasoning | Implemented prototype; quality gate open | Host-derived routing, bounded direct/plan/vote, cancellation, aggregate budgets, paired metrics; real-provider held-out benchmark required |
+| M8 — Skill evaluation and evolution | Implemented prototype; operational release gate open | Immutable candidates, cross-provider held-out/adversarial/regression suites, report digests, encrypted SQLite persistence, HMAC audit, single-use human-approved promotion |
+| M9 — Optional integrations | Adapter contracts implemented; deployment-specific wiring remains | Muse workflow adapter, strict CLI, desktop bridge, Linux Unix socket, ESP32 serial port, and lazy optional MCP SDK |
 
 Milestones close only when acceptance criteria and remote CI evidence pass. No runtime behavior is implemented merely because it appears in an architecture document.
 
