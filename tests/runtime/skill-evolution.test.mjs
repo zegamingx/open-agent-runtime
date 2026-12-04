@@ -69,6 +69,8 @@ function createEvaluator(options = {}) {
     score: async (_candidate, _testCase, _output, providerId) => ({
       passed: !(options.failProvider === providerId),
       score: options.failProvider === providerId ? 0.4 : 0.98,
+      tokensUsed: 2,
+      costMicros: 3,
     }),
   };
   return new SkillEvaluator(runner, judge, { now: () => 100, ...options.evaluatorOptions });
@@ -157,7 +159,9 @@ test("evaluates every required suite across providers and records metadata-only 
   assert.equal(report.providers[0].suites.length, 3);
   assert.equal(report.providers[1].passRate, 1);
   assert.equal(report.candidateDigest, candidate.digest);
-  assert.equal(report.runId, (await evaluator.evaluate(candidate, suites(), ["provider-a", "provider-b"])).runId);
+  const repeated = await evaluator.evaluate(candidate, suites(), ["provider-a", "provider-b"]);
+  assert.notEqual(report.runId, repeated.runId);
+  assert.deepEqual(report.suiteDigests, repeated.suiteDigests);
 });
 
 test("fails the cross-provider gate when one provider fails an adversarial or regression suite", async () => {
@@ -308,7 +312,7 @@ test("snapshots provider outputs and rejects accessor-backed evaluation results"
     }),
   };
   const evaluator = new SkillEvaluator(runner, {
-    score: async () => ({ passed: true, score: 1 }),
+    score: async () => ({ passed: true, score: 1, tokensUsed: 0, costMicros: 0 }),
   });
   await assert.rejects(
     evaluator.evaluate(candidate, suites(), ["provider-a", "provider-b"]),
@@ -343,4 +347,26 @@ test("rejects a modified evaluation report even when its run identifier is uncha
     /passing, audited evaluation report/,
   );
   assert.equal(context.promotions.length, 0);
+});
+
+test("accounts for judge token and cost usage in the same aggregate budgets", async () => {
+  const value = createSkillCandidate("candidate-judge-budget", 100, draft());
+  const evaluator = new SkillEvaluator(
+    { run: async () => artifact("checked", 1, 1) },
+    { score: async () => ({ passed: true, score: 1, tokensUsed: 10, costMicros: 5 }) },
+    { maximumTokens: 15, maximumCostMicros: 100 },
+  );
+  await assert.rejects(
+    evaluator.evaluate(value, suites(), ["provider-a", "provider-b"]),
+    SkillEvaluationBudgetError,
+  );
+});
+
+test("rejects Windows drive paths, reserved device names, and alternate data streams", () => {
+  for (const unsafePath of ["C:/outside.txt", "nested/CON.txt", "report:secret.txt", "trailing-dot."]) {
+    assert.throws(
+      () => createSkillCandidate("bad-path", 100, draft({ files: { [unsafePath]: "outside" } })),
+      /unsafe relative file path/,
+    );
+  }
 });

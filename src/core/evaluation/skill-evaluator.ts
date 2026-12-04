@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export type SkillEvaluationSuiteKind = "held-out" | "adversarial" | "regression";
 
@@ -38,6 +38,9 @@ export interface SkillEvaluationOutput {
 export interface SkillEvaluationDecision {
   readonly passed: boolean;
   readonly score: number;
+  /** Usage from the judge itself; deterministic judges report zero. */
+  readonly tokensUsed: number;
+  readonly costMicros: number;
 }
 
 export interface SkillEvaluationRunner {
@@ -192,12 +195,21 @@ export function normalizeSkillCandidateDraft(source: SkillCandidateDraft): Skill
     if (descriptor === undefined || descriptor.enumerable !== true || !("value" in descriptor)) {
       throw new TypeError("Candidate files must use enumerable data properties");
     }
+    const segments = path.split("/");
     if (
       path.length > 256 ||
+      /^[A-Za-z]:/u.test(path) ||
       path.startsWith("/") ||
       path.includes("\\") ||
       path.includes("\u0000") ||
-      path.split("/").some((segment) => segment.length === 0 || segment === "." || segment === "..")
+      segments.some((segment) =>
+        segment.length === 0 ||
+        segment === "." ||
+        segment === ".." ||
+        /[<>:"|?*]/u.test(segment) ||
+        /[. ]$/u.test(segment) ||
+        /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?$/iu.test(segment)
+      )
     ) {
       throw new TypeError("Candidate contains an unsafe relative file path");
     }
@@ -351,22 +363,23 @@ function normalizeEvaluationDecision(source: SkillEvaluationDecision): SkillEval
     throw new TypeError("Skill evaluation decision must be a plain object");
   }
   const keys = Reflect.ownKeys(source);
-  if (keys.length !== 2 || !keys.includes("passed") || !keys.includes("score")) {
+  const expectedKeys = ["costMicros", "passed", "score", "tokensUsed"];
+  if (
+    keys.length !== expectedKeys.length ||
+    keys.some((key) => typeof key !== "string") ||
+    (keys as string[]).sort().some((key, index) => key !== expectedKeys[index])
+  ) {
     throw new TypeError("Skill evaluation decision contains unsupported fields");
   }
-  const passedDescriptor = Object.getOwnPropertyDescriptor(source, "passed");
-  const scoreDescriptor = Object.getOwnPropertyDescriptor(source, "score");
-  if (
-    passedDescriptor === undefined || !passedDescriptor.enumerable || !("value" in passedDescriptor) ||
-    scoreDescriptor === undefined || !scoreDescriptor.enumerable || !("value" in scoreDescriptor)
-  ) {
-    throw new TypeError("Skill evaluation decision must use enumerable data properties");
-  }
-  if (typeof passedDescriptor.value !== "boolean") {
+  const read = (key: string): unknown => readDataProperty(source, key);
+  const passed = read("passed");
+  if (typeof passed !== "boolean") {
     throw new TypeError("Skill evaluation pass decision must be boolean");
   }
-  const score = requireUnitInterval(scoreDescriptor.value as number, "evaluation score");
-  return Object.freeze({ passed: passedDescriptor.value, score });
+  const score = requireUnitInterval(read("score") as number, "evaluation score");
+  const tokensUsed = requireInteger(read("tokensUsed") as number, "judge tokensUsed");
+  const costMicros = requireInteger(read("costMicros") as number, "judge costMicros");
+  return Object.freeze({ passed, score, tokensUsed, costMicros });
 }
 
 
@@ -519,11 +532,9 @@ export class SkillEvaluator {
     }
 
     const suiteDigests = suites.map((suite) => sha256(JSON.stringify(suite)));
-    const runId = sha256(JSON.stringify({
-      candidateDigest: verifiedCandidate.digest,
-      suiteDigests,
-      providerIds,
-    }));
+    // A run has its own identity; the content digest is carried by reportDigest.
+    // Repeated evaluations of the same candidate/suites must not collide in durable storage.
+    const runId = randomUUID();
     const startedAt = this.#now();
     const timeoutSignal = AbortSignal.timeout(this.#maximumDurationMs);
     const runSignal = signal === undefined ? timeoutSignal : AbortSignal.any([signal, timeoutSignal]);
@@ -563,6 +574,20 @@ export class SkillEvaluator {
           const decision = normalizeEvaluationDecision(
             await this.#judge.score(verifiedCandidate, testCase, output, providerId, runSignal),
           );
+          totalTokens += decision.tokensUsed;
+          totalCost += decision.costMicros;
+          suiteTokens += decision.tokensUsed;
+          suiteCost += decision.costMicros;
+          if (
+            totalTokens > this.#maximumTokens ||
+            totalCost > this.#maximumCostMicros
+          ) {
+            throw new SkillEvaluationBudgetError("Skill evaluation judge exceeded the aggregate token or cost budget");
+          }
+          runSignal.throwIfAborted();
+          if (this.#now() - startedAt > this.#maximumDurationMs) {
+            throw new SkillEvaluationBudgetError("Skill evaluation judge exceeded the wall-clock budget");
+          }
           if (decision.passed) passedCases += 1;
           scoreTotal += decision.score;
         }

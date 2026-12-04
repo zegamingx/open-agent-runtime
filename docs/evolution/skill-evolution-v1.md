@@ -8,7 +8,7 @@ A candidate is content-addressed by SHA-256 over its normalized metadata and sor
 
 ## Evaluation
 
-An evaluation includes at least one held-out, adversarial, and regression suite and runs against at least two explicit provider IDs. The host supplies the runner and judge. The evaluator bounds the total provider/case matrix, output characters, token usage, cost, wall-clock duration, and cancellation. Every provider must pass every suite threshold for the report to be eligible for promotion.
+An evaluation includes at least one held-out, adversarial, and regression suite and runs against at least two explicit provider IDs. The host supplies the runner and judge. Both runner and judge report token and micro-cost usage, which are aggregated under the same total budget. The evaluator bounds the total provider/case matrix, output characters, token usage, cost, wall-clock duration, and cancellation. Each evaluation receives a unique run ID; stable candidate and suite digests are retained separately so repeated stochastic evaluations do not collide in persistence. Every provider must pass every suite threshold for the report to be eligible for promotion.
 
 Reports are content-digested and stored encrypted. The audit event binds the report digest, candidate digest, and run ID. Reopening a report for promotion recomputes its digest and checks the authenticated audit event. The checked-in test runner is deterministic and does not claim real model quality.
 

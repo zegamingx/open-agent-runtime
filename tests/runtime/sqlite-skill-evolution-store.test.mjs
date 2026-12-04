@@ -249,7 +249,7 @@ test("coordinates a complete encrypted candidate-to-human-approved promotion thr
     repository: context.store,
     evaluator: new SkillEvaluator(
       { run: async () => ({ text: "verified", tokensUsed: 10, costMicros: 2 }) },
-      { score: async () => ({ passed: true, score: 0.99 }) },
+      { score: async () => ({ passed: true, score: 0.99, tokensUsed: 1, costMicros: 1 }) },
       { now: () => 200 },
     ),
     audit: context.store,
