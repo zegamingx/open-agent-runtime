@@ -85,7 +85,7 @@ test("rejects invalid opaque workspace IDs and unknown IDs", (t) => {
   assert.throws(() => manager.resolveWorkspacePath("../escape"), /invalid/);
   assert.throws(() => manager.resolveWorkspacePath("not-active"), /not active/);
   assert.throws(() => manager.disposeOrphaned({
-    graphId: "different-graph",
+    graphId: "graph-1",
     nodeId: "node-a",
     attempt: 1,
     workspaceId: "workspace-" +
