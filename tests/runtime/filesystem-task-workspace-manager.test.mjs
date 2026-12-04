@@ -88,6 +88,8 @@ test("rejects invalid opaque workspace IDs and unknown IDs", (t) => {
     graphId: "different-graph",
     nodeId: "node-a",
     attempt: 1,
-    workspaceId: "workspace-" + graphBinding + "-" + "d".repeat(36),
+    workspaceId: "workspace-" +
+      createHash("sha256").update("different-graph", "utf8").digest("hex").slice(0, 12) +
+      "-" + "d".repeat(36),
   }), /identity is invalid/);
 });

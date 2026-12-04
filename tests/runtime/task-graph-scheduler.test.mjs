@@ -391,15 +391,18 @@ test("resumes a durable DAG from encrypted completed outputs without replaying a
   });
   const executed = [];
   const orphaned = [];
+  const harnessWorkspaceIds = [];
+  const harnessDisposed = [];
   const harness = makeOptions({
     failFast: false,
     recoveryStore,
     journal: recoveryStore,
     workspaceManager: {
       async create({ workspaceId }) {
+        harnessWorkspaceIds.push(workspaceId);
         return {
           id: workspaceId,
-          dispose() {},
+          dispose() { harnessDisposed.push(workspaceId); },
         };
       },
       async disposeOrphaned(input) {
@@ -433,8 +436,8 @@ test("resumes a durable DAG from encrypted completed outputs without replaying a
     result.nodes.find((node) => node.nodeId === "independent").output.inherited,
     preparedOutput,
   );
-  assert.equal(harness.workspaceIds.length, 1);
-  assert.equal(harness.disposed.length, 1);
+  assert.equal(harnessWorkspaceIds.length, 1);
+  assert.equal(harnessDisposed.length, 1);
   recoveryStore.verifyIntegrity();
   recoveryStore.close();
 });

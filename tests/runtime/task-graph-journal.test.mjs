@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
@@ -362,6 +362,7 @@ test("migrates a version-one metadata journal without changing its authenticated
     "INSERT INTO task_graph_journal_head(singleton,sequence,event_hash,head_mac) VALUES(1,1,?,?)",
   ).run(legacyEventHash, legacyHeadMac);
   legacy.close();
+  chmodSync(databasePath, 0o600);
 
   const migrated = new SqliteTaskGraphJournal({ databasePath, journalKey });
   migrated.verifyIntegrity();
