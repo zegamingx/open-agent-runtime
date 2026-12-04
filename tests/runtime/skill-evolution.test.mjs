@@ -382,3 +382,30 @@ test("rejects Windows drive paths, reserved device names, and alternate data str
     );
   }
 });
+
+test("surfaces approval-audit failure after a single-use claim as an uncertain outcome", async () => {
+  const context = coordinatorOptions({
+    audit: {
+      append: async (event) => {
+        if (event.type === "promotion.approved") throw new Error("audit storage unavailable");
+      },
+    },
+  });
+  const coordinator = new SkillEvolutionCoordinator(context.options);
+  const candidate = await coordinator.generateCandidate({
+    skillName: "safe-review",
+    task: "Improve review completeness.",
+    baseRevision: "stable-revision-1",
+  });
+  const report = await coordinator.evaluateCandidate(
+    candidate.candidateId,
+    suites(),
+    ["provider-a", "provider-b"],
+  );
+  await assert.rejects(
+    coordinator.promoteCandidate(candidate.candidateId, report.runId, "release"),
+    SkillPromotionOutcomeUncertainError,
+  );
+  assert.equal(context.repository.claims.size, 1);
+  assert.equal(context.promotions.length, 0);
+});

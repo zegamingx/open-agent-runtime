@@ -256,17 +256,17 @@ export class SkillEvolutionCoordinator {
     if (!claimed) {
       throw new SkillPromotionRejectedError("This candidate evaluation already has a promotion claim");
     }
-    await this.#options.audit.append(Object.freeze({
-      type: "promotion.approved",
-      candidateId,
-      candidateDigest: candidate.digest,
-      runId: evaluationRunId,
-      approvalId: approval.approvalId,
-      occurredAtMs: this.#now(),
-    }));
-
     let stableRevision: string;
     try {
+      // The single-use claim is durable before this point. Any later failure requires reconciliation.
+      await this.#options.audit.append(Object.freeze({
+        type: "promotion.approved",
+        candidateId,
+        candidateDigest: candidate.digest,
+        runId: evaluationRunId,
+        approvalId: approval.approvalId,
+        occurredAtMs: this.#now(),
+      }));
       const result = await this.#options.promotionStore.promote(
         candidate,
         approval,
