@@ -352,7 +352,7 @@ test("rejects a modified evaluation report even when its run identifier is uncha
 test("accounts for judge token and cost usage in the same aggregate budgets", async () => {
   const value = createSkillCandidate("candidate-judge-budget", 100, draft());
   const evaluator = new SkillEvaluator(
-    { run: async () => artifact("checked", 1, 1) },
+    { run: async () => ({ text: "checked", tokensUsed: 1, costMicros: 1 }) },
     { score: async () => ({ passed: true, score: 1, tokensUsed: 10, costMicros: 5 }) },
     { maximumTokens: 15, maximumCostMicros: 100 },
   );
@@ -365,7 +365,19 @@ test("accounts for judge token and cost usage in the same aggregate budgets", as
 test("rejects Windows drive paths, reserved device names, and alternate data streams", () => {
   for (const unsafePath of ["C:/outside.txt", "nested/CON.txt", "report:secret.txt", "trailing-dot."]) {
     assert.throws(
-      () => createSkillCandidate("bad-path", 100, draft({ files: { [unsafePath]: "outside" } })),
+      () => createSkillCandidate("bad-path", 100, draft({
+      files: {
+        "SKILL.md": [
+          "---",
+          "name: safe-review",
+          "description: Review source changes for correctness and security.",
+          "---",
+          "",
+          "# Safe review",
+        ].join("\n"),
+        [unsafePath]: "outside",
+      },
+    })),
       /unsafe relative file path/,
     );
   }

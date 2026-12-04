@@ -208,7 +208,7 @@ export function normalizeSkillCandidateDraft(source: SkillCandidateDraft): Skill
         segment === ".." ||
         /[<>:"|?*]/u.test(segment) ||
         /[. ]$/u.test(segment) ||
-        /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?$/iu.test(segment)
+        /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/iu.test(segment)
       )
     ) {
       throw new TypeError("Candidate contains an unsafe relative file path");

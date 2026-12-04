@@ -53,7 +53,7 @@ function suites() {
 async function createReport(value) {
   const evaluator = new SkillEvaluator(
     { run: async () => ({ text: "checked", tokensUsed: 12, costMicros: 4 }) },
-    { score: async () => ({ passed: true, score: 1 }) },
+    { score: async () => ({ passed: true, score: 1, tokensUsed: 1, costMicros: 1 }) },
     { now: () => 200 },
   );
   return evaluator.evaluate(value, suites(), ["provider-a", "provider-b"]);
