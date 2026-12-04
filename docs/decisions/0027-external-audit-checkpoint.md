@@ -9,7 +9,7 @@ SqliteRuntimeStore authenticates its append-only metadata event chain with an ex
 
 ## Decision
 
-- Add a host-owned `ExternalAuditCheckpointStore` with authenticated `read` and atomic compare-and-advance operations.
+- Add a host-owned `ExternalAuditCheckpointStore` with authenticated linearizable/read-after-write `read` and atomic compare-and-advance operations.
 - Bind a stable, unique `auditCheckpointId` to one runtime audit history.
 - Store only the monotonically increasing sequence and event hash outside SQLite. The checkpoint service must be in a separate backup/restore trust domain.
 - On every audit append, verify that the external head is an ancestor of the local chain before the SQLite write, then advance it after the local transaction commits.

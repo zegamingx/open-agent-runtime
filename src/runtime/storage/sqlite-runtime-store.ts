@@ -27,7 +27,8 @@ export interface AuditCheckpoint {
 
 /**
  * Host-owned monotonic checkpoint service. Implementations must authenticate their
- * storage and provide atomic compare-and-advance semantics across processes.
+ * storage, provide linearizable/read-after-write reads, and provide atomic
+ * compare-and-advance semantics across processes.
  */
 export interface ExternalAuditCheckpointStore {
   read(checkpointId: string): Promise<AuditCheckpoint | null>;
@@ -694,6 +695,9 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
     if (checkpointStore === undefined || checkpointId === undefined) return;
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
+      // Read the external head first. Every accepted external advance follows a committed
+      // SQLite write, so the subsequent local read observes at least that database head.
+      const externalSource = await checkpointStore.read(checkpointId);
       const head = this.#database.prepare(
         "SELECT sequence,event_hash,head_mac FROM runtime_audit_head WHERE singleton=1",
       ).get() as AuditHeadRow | undefined;
@@ -703,8 +707,6 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
       if (!Number.isSafeInteger(head.sequence) || head.sequence < 0) {
         throw new AuditIntegrityError("Local audit sequence is invalid");
       }
-
-      const externalSource = await checkpointStore.read(checkpointId);
       let external: AuditCheckpoint | null = null;
       if (externalSource !== null) {
         if (

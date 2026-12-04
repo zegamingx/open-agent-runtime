@@ -415,6 +415,10 @@ test("external monotonic checkpoint rejects a valid but rolled-back SQLite backu
     /older than the external checkpoint/,
   );
   await assert.rejects(
+    restored.readAuditEventsWithExternalCheckpoint(),
+    /older than the external checkpoint/,
+  );
+  await assert.rejects(
     restored.append(createAuditEvent("must-not-append-after-rollback")),
     /older than the external checkpoint/,
   );
