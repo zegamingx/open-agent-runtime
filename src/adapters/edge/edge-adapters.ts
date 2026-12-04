@@ -348,6 +348,7 @@ export class Esp32SerialTransport implements EdgeTransport {
   readonly #maximumFrameBytes: number;
   readonly #timeoutMs: number;
   #active = false;
+  #poisoned = false;
 
   constructor(
     port: EdgeSerialPort,

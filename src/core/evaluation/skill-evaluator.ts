@@ -173,8 +173,8 @@ export function normalizeSkillCandidateDraft(source: SkillCandidateDraft): Skill
   if (filesSource === null || typeof filesSource !== "object" || Array.isArray(filesSource)) {
     throw new TypeError("Candidate files must be a relative-path map");
   }
-  const prototype = Object.getPrototypeOf(filesSource);
-  if (prototype !== Object.prototype && prototype !== null) {
+  const filesPrototype = Object.getPrototypeOf(filesSource);
+  if (filesPrototype !== Object.prototype && filesPrototype !== null) {
     throw new TypeError("Candidate files must be a plain object");
   }
   const fileKeys = Reflect.ownKeys(filesSource);
@@ -471,7 +471,7 @@ export class SkillEvaluator {
     if (!Array.isArray(suitesSource) || suitesSource.length < 3 || suitesSource.length > 30) {
       throw new TypeError("Evaluation requires a bounded held-out, adversarial, and regression suite set");
     }
-    const suites = suitesSource.map((suite) => {
+    const suites = suitesSource.map((suite: SkillEvaluationSuite) => {
       if (suite === null || typeof suite !== "object" || Array.isArray(suite)) {
         throw new TypeError("Skill evaluation suite must be an object");
       }
@@ -483,7 +483,7 @@ export class SkillEvaluator {
       if (!Array.isArray(suite.cases) || suite.cases.length === 0) {
         throw new TypeError("Skill evaluation suites must contain at least one case");
       }
-      const cases = suite.cases.map((testCase) => Object.freeze({
+      const cases = suite.cases.map((testCase: SkillEvaluationCase) => Object.freeze({
         id: requireText(testCase.id, "case id", 128),
         input: requireText(testCase.input, "case input", 16_384),
         ...(testCase.expected === undefined ? {} : { expected: requireText(testCase.expected, "expected output", 16_384) }),
@@ -497,7 +497,9 @@ export class SkillEvaluator {
         throw new TypeError("Evaluation is missing the " + kind + " suite");
       }
     }
-    const caseIds = suites.flatMap((suite) => suite.cases.map((testCase) => suite.id + ":" + testCase.id));
+    const caseIds = suites.flatMap((suite: SkillEvaluationSuite) =>
+      suite.cases.map((testCase: SkillEvaluationCase) => suite.id + ":" + testCase.id)
+    );
     if (new Set(caseIds).size !== caseIds.length) throw new TypeError("Evaluation case IDs must be unique within their suites");
     const providerIds = [...providerIdsSource];
     if (
