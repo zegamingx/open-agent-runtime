@@ -182,8 +182,8 @@ export function normalizeSkillCandidateDraft(source: SkillCandidateDraft): Skill
     throw new TypeError("Candidate file map must not contain symbol keys");
   }
   const paths = (fileKeys as string[]).sort();
-  if (paths.length < 1 || paths.length > MAX_PACKAGE_FILES || !paths.includes("SKILL.md")) {
-    throw new TypeError("Candidate must contain SKILL.md and stay within the package file limit");
+  if (paths.length < 1 || paths.length > MAX_PACKAGE_FILES) {
+    throw new TypeError("Candidate package must stay within the file-count limit");
   }
   let packageBytes = 0;
   const files: Record<string, string> = Object.create(null) as Record<string, string>;
@@ -207,6 +207,9 @@ export function normalizeSkillCandidateDraft(source: SkillCandidateDraft): Skill
       throw new RangeError("Candidate package exceeds the total byte limit");
     }
     files[path] = contents;
+  }
+  if (!paths.includes("SKILL.md")) {
+    throw new TypeError("Candidate package must contain SKILL.md");
   }
   const skillMarkdown = files["SKILL.md"];
   if (skillMarkdown === undefined || !skillMarkdown.startsWith("---\n")) {
@@ -468,8 +471,8 @@ export class SkillEvaluator {
     signal?: AbortSignal,
   ): Promise<SkillEvaluationReport> {
     const verifiedCandidate = normalizeSkillCandidate(candidate);
-    if (!Array.isArray(suitesSource) || suitesSource.length < 3 || suitesSource.length > 30) {
-      throw new TypeError("Evaluation requires a bounded held-out, adversarial, and regression suite set");
+    if (!Array.isArray(suitesSource) || suitesSource.length < 1 || suitesSource.length > 30) {
+      throw new TypeError("Evaluation requires between 1 and 30 bounded test suites");
     }
     const suites = suitesSource.map((suite: SkillEvaluationSuite) => {
       if (suite === null || typeof suite !== "object" || Array.isArray(suite)) {

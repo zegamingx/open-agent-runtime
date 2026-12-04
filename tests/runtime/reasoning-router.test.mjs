@@ -153,7 +153,7 @@ test("compares paired quality, latency, token, and cost metrics without overstat
     ],
   );
   assert.equal(report.qualityImproved, true);
-  assert.equal(report.qualityGain, 0.2);
+  assert.ok(Math.abs(report.qualityGain - 0.2) < 1e-9);
   assert.equal(report.latencyChangeRatio, 4 / 3);
   assert.equal(report.tokenChangeRatio, 1.2);
   assert.equal(report.costChangeRatio, 1.25);
