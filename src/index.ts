@@ -180,10 +180,16 @@ export {
   InMemoryTaskGraphJournal,
   SqliteTaskGraphJournal,
   TaskGraphJournalIntegrityError,
+  TaskGraphLeaseConflictError,
+  TaskGraphRecoveryError,
   type TaskGraphEvent,
   type TaskGraphEventInput,
   type TaskGraphEventType,
   type TaskGraphJournal,
+  type TaskGraphRecoveryLease,
+  type TaskGraphRecoveryNodeState,
+  type TaskGraphRecoverySnapshot,
+  type TaskGraphRecoveryStore,
   type SqliteTaskGraphJournalOptions,
 } from "./core/orchestrator/task-graph-journal.ts";
 

@@ -1,8 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { validateTaskGraph } from "../../src/core/orchestrator/task-graph.ts";
 import { TaskGraphScheduler } from "../../src/core/orchestrator/task-graph-scheduler.ts";
-import { InMemoryTaskGraphJournal } from "../../src/core/orchestrator/task-graph-journal.ts";
+import {
+  InMemoryTaskGraphJournal,
+  SqliteTaskGraphJournal,
+} from "../../src/core/orchestrator/task-graph-journal.ts";
 
 function makeOptions(overrides = {}) {
   const workspaceIds = [];
@@ -17,8 +23,8 @@ function makeOptions(overrides = {}) {
       maxNodeOutputBytes: 64 * 1024,
       maxTotalOutputBytes: 256 * 1024,
       workspaceManager: {
-        async create({ graphId, nodeId, attempt }) {
-          const id = graphId + "-" + nodeId + "-" + String(attempt);
+        async create({ workspaceId }) {
+          const id = workspaceId;
           workspaceIds.push(id);
           return {
             id,
@@ -226,8 +232,8 @@ test("marks promotion failures as needs-attention and never releases dependent w
 test("fails closed when workspace cleanup fails", async () => {
   const harness = makeOptions({
     workspaceManager: {
-      async create() {
-        return { id: "workspace-leak", dispose() { throw new Error("cleanup"); } };
+      async create({ workspaceId }) {
+        return { id: workspaceId, dispose() { throw new Error("cleanup"); } };
       },
     },
   });
@@ -321,4 +327,270 @@ test("fails closed without executing a node when the write-ahead journal is unav
   );
   assert.equal(executions, 0);
   assert.equal(harness.workspaceIds.length, 0);
+});
+
+
+test("resumes a durable DAG from encrypted completed outputs without replaying an interrupted node", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-task-graph-scheduler-resume-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "recovery.sqlite");
+  const journalKey = Buffer.alloc(32, 0x19);
+  const recoveryEncryptionKey = Buffer.alloc(32, 0x29);
+  const graph = {
+    id: "scheduler-recovery",
+    nodes: [
+      { id: "prepare", dependsOn: [], input: { secret: "never-journal-input" } },
+      { id: "interrupted", dependsOn: ["prepare"], input: { step: "uncertain" } },
+      { id: "downstream", dependsOn: ["interrupted"], input: null },
+      { id: "independent", dependsOn: ["prepare"], input: { safe: true } },
+    ],
+  };
+  const originalStore = new SqliteTaskGraphJournal({
+    databasePath,
+    journalKey,
+    recoveryEncryptionKey,
+  });
+  const originalLease = await originalStore.startGraph(
+    validateTaskGraph(graph),
+    "scheduler-before-restart",
+    1_000,
+  );
+  const preparedOutput = { artifact: "restored-from-encrypted-checkpoint" };
+  await originalStore.appendWithLease(originalLease, {
+    graphId: graph.id,
+    type: "node.started",
+    nodeId: "prepare",
+    attempt: 1,
+    workspaceId: "workspace-" + "1".repeat(36),
+    occurredAtMs: 2,
+  });
+  await originalStore.completeNodeWithLease(originalLease, {
+    graphId: graph.id,
+    type: "node.completed",
+    nodeId: "prepare",
+    attempt: 1,
+    outputBytes: Buffer.byteLength(JSON.stringify(preparedOutput), "utf8"),
+    occurredAtMs: 3,
+  }, preparedOutput);
+  const interruptedWorkspace = "workspace-" + "2".repeat(36);
+  await originalStore.appendWithLease(originalLease, {
+    graphId: graph.id,
+    type: "node.started",
+    nodeId: "interrupted",
+    attempt: 1,
+    workspaceId: interruptedWorkspace,
+    occurredAtMs: 4,
+  });
+  originalStore.close();
+
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  const recoveryStore = new SqliteTaskGraphJournal({
+    databasePath,
+    journalKey,
+    recoveryEncryptionKey,
+  });
+  const executed = [];
+  const orphaned = [];
+  const harnessWorkspaceIds = [];
+  const harnessDisposed = [];
+  const harness = makeOptions({
+    failFast: false,
+    recoveryStore,
+    journal: recoveryStore,
+    workspaceManager: {
+      async create({ workspaceId }) {
+        harnessWorkspaceIds.push(workspaceId);
+        return {
+          id: workspaceId,
+          dispose() { harnessDisposed.push(workspaceId); },
+        };
+      },
+      async disposeOrphaned(input) {
+        orphaned.push(input);
+      },
+    },
+    async execute({ nodeId, dependencies }) {
+      executed.push(nodeId);
+      return {
+        nodeId,
+        inherited: dependencies.prepare,
+      };
+    },
+  });
+  const result = await new TaskGraphScheduler(harness.options).resume(graph.id);
+
+  assert.equal(result.status, "needs-attention");
+  assert.deepEqual(executed, ["independent"]);
+  assert.deepEqual(orphaned, [{
+    graphId: graph.id,
+    nodeId: "interrupted",
+    attempt: 1,
+    workspaceId: interruptedWorkspace,
+  }]);
+  assert.equal(result.nodes.find((node) => node.nodeId === "prepare").status, "completed");
+  assert.deepEqual(result.nodes.find((node) => node.nodeId === "prepare").output, preparedOutput);
+  assert.equal(result.nodes.find((node) => node.nodeId === "interrupted").status, "needs-attention");
+  assert.equal(result.nodes.find((node) => node.nodeId === "downstream").status, "blocked");
+  assert.equal(result.nodes.find((node) => node.nodeId === "independent").status, "completed");
+  assert.deepEqual(
+    result.nodes.find((node) => node.nodeId === "independent").output.inherited,
+    preparedOutput,
+  );
+  assert.equal(harnessWorkspaceIds.length, 1);
+  assert.equal(harnessDisposed.length, 1);
+  recoveryStore.verifyIntegrity();
+  recoveryStore.close();
+});
+
+test("requires durable recovery storage before a graph can be resumed", async () => {
+  const harness = makeOptions();
+  await assert.rejects(
+    new TaskGraphScheduler(harness.options).resume("missing-graph"),
+    /requires a durable recoveryStore/,
+  );
+});
+
+
+test("cleans a failed node's prior workspace while preserving failure and continuing independent branches", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-task-graph-failed-workspace-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "recovery.sqlite");
+  const journalKey = Buffer.alloc(32, 0x71);
+  const recoveryEncryptionKey = Buffer.alloc(32, 0x72);
+  const graph = {
+    id: "scheduler-failed-workspace",
+    nodes: [
+      { id: "failed", dependsOn: [], input: null },
+      { id: "blocked", dependsOn: ["failed"], input: null },
+      { id: "independent", dependsOn: [], input: null },
+    ],
+  };
+  const graphSource = validateTaskGraph(graph);
+  const oldStore = new SqliteTaskGraphJournal({ databasePath, journalKey, recoveryEncryptionKey });
+  const oldLease = await oldStore.startGraph(graphSource, "old-failed-process", 1_000);
+  const orphanWorkspaceId = "workspace-failed-process";
+  await oldStore.appendWithLease(oldLease, {
+    graphId: graph.id,
+    type: "node.started",
+    nodeId: "failed",
+    attempt: 1,
+    workspaceId: orphanWorkspaceId,
+    occurredAtMs: 2,
+  });
+  await oldStore.appendWithLease(oldLease, {
+    graphId: graph.id,
+    type: "node.failed",
+    nodeId: "failed",
+    attempt: 1,
+    workspaceId: orphanWorkspaceId,
+    outputBytes: 4,
+    failureCode: "EXECUTOR_FAILED",
+    occurredAtMs: 3,
+  });
+  await oldStore.appendWithLease(oldLease, {
+    graphId: graph.id,
+    type: "graph.failed",
+    failureCode: "TASK_GRAPH_FAILED",
+    occurredAtMs: 4,
+  });
+  oldStore.close();
+
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  const recoveryStore = new SqliteTaskGraphJournal({ databasePath, journalKey, recoveryEncryptionKey });
+  const disposedOrphans = [];
+  const executed = [];
+  const harness = makeOptions({
+    failFast: false,
+    journal: recoveryStore,
+    recoveryStore,
+    workspaceManager: {
+      async create({ workspaceId }) {
+        return { id: workspaceId, dispose() {} };
+      },
+      async disposeOrphaned(input) {
+        disposedOrphans.push(input);
+      },
+    },
+    async execute({ nodeId }) {
+      executed.push(nodeId);
+      return { nodeId, completed: true };
+    },
+  });
+  const result = await new TaskGraphScheduler(harness.options).resume(graph.id);
+
+  assert.equal(result.status, "failed");
+  assert.deepEqual(executed, ["independent"]);
+  assert.deepEqual(disposedOrphans, [{
+    graphId: graph.id,
+    nodeId: "failed",
+    attempt: 1,
+    workspaceId: orphanWorkspaceId,
+  }]);
+  assert.equal(result.nodes.find((node) => node.nodeId === "failed").status, "failed");
+  assert.equal(result.nodes.find((node) => node.nodeId === "blocked").status, "blocked");
+  assert.equal(result.nodes.find((node) => node.nodeId === "independent").status, "completed");
+  recoveryStore.verifyIntegrity();
+  recoveryStore.close();
+});
+
+
+test("bounds durable recovery output budgets to the encrypted checkpoint capacities", () => {
+  const harness = makeOptions({ recoveryStore: {} });
+  assert.throws(
+    () => new TaskGraphScheduler({
+      ...harness.options,
+      maxNodeOutputBytes: 16 * 1024 * 1024 + 1,
+    }),
+    /16 MiB/,
+  );
+  assert.throws(
+    () => new TaskGraphScheduler({
+      ...harness.options,
+      maxTotalOutputBytes: 128 * 1024 * 1024 + 1,
+    }),
+    /128 MiB/,
+  );
+});
+
+
+test("renews an active recovery lease so a second process cannot steal a long-running graph", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "oar-task-graph-lease-heartbeat-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "recovery.sqlite");
+  const journalKey = Buffer.alloc(32, 0x81);
+  const recoveryEncryptionKey = Buffer.alloc(32, 0x82);
+  const activeStore = new SqliteTaskGraphJournal({ databasePath, journalKey, recoveryEncryptionKey });
+  const secondStore = new SqliteTaskGraphJournal({ databasePath, journalKey, recoveryEncryptionKey });
+  t.after(() => {
+    try { activeStore.close(); } catch { /* already closed */ }
+    try { secondStore.close(); } catch { /* already closed */ }
+  });
+  let executionStarted = false;
+  const harness = makeOptions({
+    journal: activeStore,
+    recoveryStore: activeStore,
+    recoveryLeaseMs: 1_000,
+    async execute() {
+      executionStarted = true;
+      await new Promise((resolve) => setTimeout(resolve, 1_400));
+      return { completed: true };
+    },
+  });
+  const running = new TaskGraphScheduler(harness.options).run({
+    id: "graph-heartbeat",
+    nodes: [{ id: "long-running", dependsOn: [], input: null }],
+  });
+
+  for (let attempt = 0; attempt < 50 && !executionStarted; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(executionStarted, true);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  await assert.rejects(
+    secondStore.claimRecovery("graph-heartbeat", "competing-process", 5_000),
+    /still leased by another active scheduler/,
+  );
+  const result = await running;
+  assert.equal(result.status, "completed");
+  activeStore.verifyIntegrity();
 });
