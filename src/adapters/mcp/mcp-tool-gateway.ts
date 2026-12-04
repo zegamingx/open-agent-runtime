@@ -1,4 +1,3 @@
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import type { Schema } from "ajv";
 import type { Capability, JsonValue } from "../../core/security/policy.ts";
 import type { ToolHandlerContext, ToolRegistration } from "../../runtime/tools/tool-registry.ts";
@@ -55,10 +54,16 @@ interface McpClientPort {
 }
 
 export interface McpClientFactory {
-  create(endpoint: URL, identity: { readonly name: string; readonly version: string }): {
+  create(
+    endpoint: URL,
+    identity: { readonly name: string; readonly version: string },
+  ): {
     readonly client: McpClientPort;
     readonly transport: unknown;
-  };
+  } | Promise<{
+    readonly client: McpClientPort;
+    readonly transport: unknown;
+  }>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -100,7 +105,9 @@ function normalizeEndpoint(value: string): URL {
 
 function createSdkClientFactory(): McpClientFactory {
   return {
-    create(endpoint, identity) {
+    async create(endpoint, identity) {
+      // MCP remains an optional integration: importing the OAR core does not load this SDK.
+      const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
       const client = new Client(
         { name: identity.name, version: identity.version },
         { versionNegotiation: { mode: "auto" } },
@@ -199,7 +206,7 @@ export class McpToolGateway {
 
   async connect(): Promise<McpServerSnapshot> {
     if (this.#client !== undefined) throw new Error("MCP gateway is already connected");
-    const created = this.#factory.create(this.#endpoint, {
+    const created = await this.#factory.create(this.#endpoint, {
       name: this.#clientName,
       version: this.#clientVersion,
     });

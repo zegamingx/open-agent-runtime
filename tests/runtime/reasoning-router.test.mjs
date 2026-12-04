@@ -63,7 +63,7 @@ test("routes low-complexity work through the bounded direct path", async () => {
 });
 
 test("routes dependent tasks through a bounded sequential plan", async () => {
-  assert.equal(classifyReasoningTask(task({ estimatedSteps: 4, dependencyCount: 1 })), "plan");
+  assert.equal(classifyReasoningTask(task({ estimatedSteps: 4, dependencyCount: 1 }).signals), "plan");
   const seenContexts = [];
   const router = new ReasoningRouter(engine({
     executeStep: async (_task, step, previous) => {
@@ -80,7 +80,7 @@ test("routes dependent tasks through a bounded sequential plan", async () => {
 });
 
 test("routes ambiguous tasks through bounded candidate voting with deterministic tie handling", async () => {
-  assert.equal(classifyReasoningTask(task({ ambiguity: 0.8 })), "vote");
+  assert.equal(classifyReasoningTask(task({ ambiguity: 0.8 }).signals), "vote");
   let generated = 0;
   const router = new ReasoningRouter(engine({
     generateCandidate: async (_task, index) => {
