@@ -1,6 +1,6 @@
+import { createHash } from "node:crypto";
 import {
   lstatSync,
-  mkdtempSync,
   mkdirSync,
   realpathSync,
   rmSync,
@@ -10,6 +10,10 @@ import type { TaskWorkspace, TaskWorkspaceManager } from "./task-graph-scheduler
 
 export interface FileSystemTaskWorkspaceManagerOptions {
   readonly rootPath: string;
+}
+
+function graphWorkspaceBinding(graphId: string): string {
+  return createHash("sha256").update(graphId, "utf8").digest("hex").slice(0, 12);
 }
 
 function effectiveUid(): number {
@@ -56,6 +60,7 @@ export class FileSystemTaskWorkspaceManager implements TaskWorkspaceManager {
     readonly graphId: string;
     readonly nodeId: string;
     readonly attempt: number;
+    readonly workspaceId: string;
     readonly signal: AbortSignal;
   }): Promise<TaskWorkspace> {
     input.signal.throwIfAborted();
@@ -63,13 +68,17 @@ export class FileSystemTaskWorkspaceManager implements TaskWorkspaceManager {
       typeof input.graphId !== "string" ||
       typeof input.nodeId !== "string" ||
       !Number.isSafeInteger(input.attempt) ||
-      input.attempt < 1
+      input.attempt < 1 ||
+      typeof input.workspaceId !== "string" ||
+      !/^workspace-[0-9a-f]{12}-[0-9a-f-]{36}$/u.test(input.workspaceId) ||
+      !input.workspaceId.startsWith("workspace-" + graphWorkspaceBinding(input.graphId) + "-")
     ) {
       throw new TypeError("Task workspace identity is invalid");
     }
 
-    const path = mkdtempSync(join(this.#rootPath, "workspace-"));
-    const id = basename(path);
+    const id = input.workspaceId;
+    const path = join(this.#rootPath, id);
+    mkdirSync(path, { mode: 0o700 });
     let registered = false;
     try {
       const resolved = assertPrivateDirectory(path, this.#ownerUid, "task workspace");
@@ -108,6 +117,56 @@ export class FileSystemTaskWorkspaceManager implements TaskWorkspaceManager {
         disposed = true;
       },
     });
+  }
+
+  /**
+   * Removes a workspace left behind by a process whose graph recovery lease expired.
+   * The caller must first obtain the graph's new fencing lease from the durable journal.
+   * Repeated calls are safe: a missing workspace is treated as successful cleanup.
+   */
+  disposeOrphaned(input: {
+    readonly graphId: string;
+    readonly nodeId: string;
+    readonly attempt: number;
+    readonly workspaceId: string;
+  }): void {
+    if (
+      typeof input.graphId !== "string" ||
+      typeof input.nodeId !== "string" ||
+      !Number.isSafeInteger(input.attempt) ||
+      input.attempt < 1 ||
+      typeof input.workspaceId !== "string" ||
+      !/^workspace-[0-9a-f]{12}-[0-9a-f-]{36}$/u.test(input.workspaceId) ||
+      !input.workspaceId.startsWith("workspace-" + graphWorkspaceBinding(input.graphId) + "-")
+    ) {
+      throw new TypeError("Orphaned workspace identity is invalid");
+    }
+    if (this.#active.has(input.workspaceId)) {
+      throw new Error("Cannot dispose a workspace that is active in this process");
+    }
+    const candidatePath = join(this.#rootPath, input.workspaceId);
+    let metadata: ReturnType<typeof lstatSync>;
+    try {
+      metadata = lstatSync(candidatePath);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+      throw error;
+    }
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw new Error("Orphaned workspace must be a real directory and must not be a symlink");
+    }
+    const resolved = assertPrivateDirectory(candidatePath, this.#ownerUid, "orphaned task workspace");
+    const relativePath = relative(this.#rootPath, resolved);
+    if (
+      basename(resolved) !== input.workspaceId ||
+      relativePath.length === 0 ||
+      relativePath === ".." ||
+      relativePath.startsWith(".." + sep) ||
+      isAbsolute(relativePath)
+    ) {
+      throw new Error("Orphaned workspace escaped the configured root");
+    }
+    rmSync(resolved, { recursive: true, force: false });
   }
 
   /** Only trusted host adapters may resolve an opaque workspace ID to a path. */

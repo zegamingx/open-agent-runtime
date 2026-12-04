@@ -1,8 +1,16 @@
+import { createHash, randomUUID } from "node:crypto";
 import { createJsonSnapshot } from "../security/policy.ts";
 import type { JsonValue } from "../security/policy.ts";
 import type { TaskGraph, TaskGraphNode, TaskNodeStatus, ValidatedTaskGraph } from "./task-graph.ts";
 import { validateTaskGraph } from "./task-graph.ts";
-import type { TaskGraphEventInput, TaskGraphJournal } from "./task-graph-journal.ts";
+import type {
+  TaskGraphEventInput,
+  TaskGraphJournal,
+  TaskGraphRecoveryLease,
+  TaskGraphRecoverySnapshot,
+  TaskGraphRecoveryStore,
+} from "./task-graph-journal.ts";
+import { TaskGraphRecoveryError } from "./task-graph-journal.ts";
 
 export interface TaskWorkspace {
   /** Opaque host-issued workspace identity; never a filesystem path. */
@@ -15,8 +23,20 @@ export interface TaskWorkspaceManager {
     readonly graphId: string;
     readonly nodeId: string;
     readonly attempt: number;
+    /** Scheduler-issued ID is journaled before directory creation to close the crash window. */
+    readonly workspaceId: string;
     readonly signal: AbortSignal;
   }): Promise<TaskWorkspace>;
+  /**
+   * Remove a workspace recorded by a previous process after its graph lease expires.
+   * Must be idempotent (a missing directory is success) and must never follow symlinks.
+   */
+  disposeOrphaned?(input: {
+    readonly graphId: string;
+    readonly nodeId: string;
+    readonly attempt: number;
+    readonly workspaceId: string;
+  }): Promise<void> | void;
 }
 
 export interface TaskNodeContext {
@@ -59,6 +79,9 @@ export interface TaskResultPromoter {
 export interface TaskGraphSchedulerOptions {
   readonly workspaceManager: TaskWorkspaceManager;
   readonly journal?: TaskGraphJournal;
+  /** Enables encrypted graph/output checkpoints and fenced cross-process recovery. */
+  readonly recoveryStore?: TaskGraphRecoveryStore;
+  readonly recoveryLeaseMs?: number;
   readonly execute: TaskNodeExecutor;
   readonly review: TaskNodeReviewer;
   readonly promoter?: TaskResultPromoter;
@@ -164,6 +187,12 @@ export class TaskGraphScheduler {
     requirePositiveInteger(options.maxTotalRuntimeMs, "maxTotalRuntimeMs");
     requirePositiveInteger(options.maxNodeOutputBytes, "maxNodeOutputBytes");
     requirePositiveInteger(options.maxTotalOutputBytes, "maxTotalOutputBytes");
+    if (options.recoveryStore !== undefined && options.maxNodeOutputBytes > 16 * 1024 * 1024) {
+      throw new RangeError("Durable recovery limits each encrypted node output to 16 MiB");
+    }
+    if (options.recoveryStore !== undefined && options.maxTotalOutputBytes > 128 * 1024 * 1024) {
+      throw new RangeError("Durable recovery limits aggregate encrypted node outputs to 128 MiB per graph");
+    }
     const maxNodes = options.maxNodes ?? 128;
     requirePositiveInteger(maxNodes, "maxNodes");
     const maxNodeInputBytes = options.maxNodeInputBytes ?? 256 * 1024;
@@ -179,44 +208,210 @@ export class TaskGraphScheduler {
     ) {
       throw new TypeError("Workspace manager, node executor, and independent reviewer are required");
     }
+    if (
+      options.recoveryStore !== undefined &&
+      options.journal !== undefined &&
+      options.recoveryStore !== options.journal
+    ) {
+      throw new TypeError("A recovery store must also be the scheduler journal; separate event stores are not atomic");
+    }
+    const recoveryLeaseMs = options.recoveryLeaseMs ?? Math.max(
+      30_000,
+      Math.min(120_000, options.maxTotalRuntimeMs + 30_000),
+    );
+    if (
+      !Number.isSafeInteger(recoveryLeaseMs) ||
+      recoveryLeaseMs < 1_000 ||
+      recoveryLeaseMs > 24 * 60 * 60 * 1_000
+    ) {
+      throw new RangeError("recoveryLeaseMs must be between 1000 ms and 24 hours");
+    }
     this.#options = Object.freeze({
       ...options,
       maxNodes,
       maxNodeInputBytes,
       maxAttempts,
+      recoveryLeaseMs,
       failFast: options.failFast ?? true,
     });
   }
 
-  async run(graph: TaskGraph, options: { readonly signal?: AbortSignal } = {}): Promise<TaskGraphResult> {
-    const startedAtMs = Date.now();
-    const validated: ValidatedTaskGraph = validateTaskGraph(
+  async run(
+    graph: TaskGraph,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<TaskGraphResult> {
+    const validated = validateTaskGraph(
       graph,
       this.#options.maxNodes ?? 128,
       this.#options.maxNodeInputBytes ?? 256 * 1024,
     );
-    const nodeById = new Map(validated.nodes.map((node) => [node.id, node]));
-    const recordEvent = async (event: Omit<TaskGraphEventInput, "occurredAtMs" | "graphId">): Promise<void> => {
-      if (this.#options.journal === undefined) return;
+    return this.#runValidated(validated, options);
+  }
+
+  async resume(
+    graphId: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<TaskGraphResult> {
+    const recoveryStore = this.#options.recoveryStore;
+    if (recoveryStore === undefined) {
+      throw new TaskGraphRecoveryError("Task graph resume requires a durable recoveryStore");
+    }
+    const snapshot = await recoveryStore.claimRecovery(
+      graphId,
+      randomUUID(),
+      this.#options.recoveryLeaseMs ?? 30_000,
+    );
+    let validated: ValidatedTaskGraph;
+    try {
+      validated = validateTaskGraph(
+        snapshot.graph,
+        this.#options.maxNodes ?? 128,
+        this.#options.maxNodeInputBytes ?? 256 * 1024,
+      );
+    } catch (error) {
+      await recoveryStore.releaseLease(snapshot.lease).catch(() => undefined);
+      throw new TaskGraphRecoveryError(
+        "The recovered graph exceeds this scheduler instance's configured limits",
+        { cause: error },
+      );
+    }
+    if (
+      validated.nodes.some((node) => node.promote === true) &&
+      this.#options.promoter === undefined
+    ) {
+      await recoveryStore.releaseLease(snapshot.lease).catch(() => undefined);
+      throw new TypeError("Task nodes requesting promotion require a host-owned promoter");
+    }
+    // Every persisted workspace belongs to the previous process: completed and reviewed
+    // nodes have already disposed theirs and therefore carry no workspace ID.
+    const orphanedWorkspaces = snapshot.nodes.filter((node) =>
+      node.workspaceId !== undefined
+    );
+    if (orphanedWorkspaces.length > 0) {
+      const disposeOrphaned = this.#options.workspaceManager.disposeOrphaned;
+      if (disposeOrphaned === undefined) {
+        await recoveryStore.releaseLease(snapshot.lease).catch(() => undefined);
+        throw new TaskGraphRecoveryError(
+          "Restart recovery found orphaned workspaces but the host workspace manager cannot dispose them",
+        );
+      }
       try {
-        await this.#options.journal.append({
-          ...event,
-          graphId: validated.id,
-          occurredAtMs: Date.now(),
-        });
+        for (const node of orphanedWorkspaces) {
+          const workspaceId = node.workspaceId;
+          if (workspaceId === undefined) {
+            throw new TaskGraphRecoveryError("Recovered orphan workspace identity is missing");
+          }
+          await disposeOrphaned.call(this.#options.workspaceManager, {
+            graphId: snapshot.graph.id,
+            nodeId: node.nodeId,
+            attempt: node.attempts,
+            workspaceId,
+          });
+        }
+      } catch (cause) {
+        await recoveryStore.releaseLease(snapshot.lease).catch(() => undefined);
+        throw new TaskGraphRecoveryError(
+          "A workspace from an interrupted node could not be safely cleaned up",
+          { cause },
+        );
+      }
+    }
+    return this.#runValidated(validated, options, snapshot);
+  }
+
+  async #runValidated(
+    validated: ValidatedTaskGraph,
+    options: { readonly signal?: AbortSignal },
+    recoverySnapshot?: TaskGraphRecoverySnapshot,
+  ): Promise<TaskGraphResult> {
+    const startedAtMs = Date.now();
+    const nodeById = new Map(validated.nodes.map((node) => [node.id, node]));
+    const recoveryStore = this.#options.recoveryStore;
+    const leaseDurationMs = this.#options.recoveryLeaseMs ?? 30_000;
+    let recoveryLease: TaskGraphRecoveryLease | undefined = recoverySnapshot?.lease;
+    const recordEvent = async (event: Omit<TaskGraphEventInput, "occurredAtMs" | "graphId">): Promise<void> => {
+      if (recoveryStore === undefined && this.#options.journal === undefined) return;
+      const entry: TaskGraphEventInput = {
+        ...event,
+        graphId: validated.id,
+        occurredAtMs: Date.now(),
+      };
+      try {
+        if (recoveryStore !== undefined) {
+          if (recoveryLease === undefined) throw new TaskGraphRecoveryError("Recovery lease is unavailable");
+          await recoveryStore.appendWithLease(recoveryLease, entry);
+        } else {
+          await this.#options.journal?.append(entry);
+        }
       } catch (cause) {
         throw new TaskGraphJournalWriteError(cause);
+      }
+    };
+    const recordNodeCompleted = async (
+      event: Omit<TaskGraphEventInput, "occurredAtMs" | "graphId">,
+      output: JsonValue,
+    ): Promise<void> => {
+      if (recoveryStore !== undefined) {
+        if (recoveryLease === undefined) throw new TaskGraphRecoveryError("Recovery lease is unavailable");
+        try {
+          await recoveryStore.completeNodeWithLease(recoveryLease, {
+            ...event,
+            graphId: validated.id,
+            occurredAtMs: Date.now(),
+          }, output);
+        } catch (cause) {
+          throw new TaskGraphJournalWriteError(cause);
+        }
+      } else {
+        await recordEvent(event);
       }
     };
     if (validated.nodes.some((node) => node.promote === true) && this.#options.promoter === undefined) {
       throw new TypeError("Task nodes requesting promotion require a host-owned promoter");
     }
-    await recordEvent({ type: "graph.started" });
+    if (recoveryStore !== undefined && recoveryLease === undefined) {
+      recoveryLease = await recoveryStore.startGraph(
+        validated,
+        randomUUID(),
+        leaseDurationMs,
+      );
+    } else if (recoveryStore === undefined) {
+      await recordEvent({ type: "graph.started" });
+    }
     const controller = new AbortController();
     const timeoutSignal = AbortSignal.timeout(this.#options.maxTotalRuntimeMs);
     const signals = [controller.signal, timeoutSignal];
     if (options.signal !== undefined) signals.push(options.signal);
     const signal = AbortSignal.any(signals);
+
+    let leaseLost = false;
+    let renewalPending = false;
+    let renewalPromise: Promise<void> | undefined;
+    const heartbeat = recoveryStore !== undefined && recoveryLease !== undefined
+      ? setInterval(() => {
+          if (renewalPending || leaseLost || controller.signal.aborted || recoveryLease === undefined) return;
+          renewalPending = true;
+          const currentLease = recoveryLease;
+          renewalPromise = recoveryStore.renewLease(currentLease, leaseDurationMs)
+            .then((renewed) => {
+              if (
+                recoveryLease !== undefined &&
+                recoveryLease.ownerId === currentLease.ownerId &&
+                recoveryLease.fencingToken === currentLease.fencingToken
+              ) {
+                recoveryLease = renewed;
+              }
+            })
+            .catch(() => {
+              leaseLost = true;
+              controller.abort(new Error("Task graph recovery lease was lost"));
+            })
+            .finally(() => {
+              renewalPending = false;
+            });
+        }, Math.max(250, Math.floor(leaseDurationMs / 3)))
+      : undefined;
+    heartbeat?.unref();
 
     const status = new Map<string, TaskNodeStatus>(
       validated.nodes.map((node): [string, TaskNodeStatus] => [node.id, "pending"]),
@@ -224,7 +419,45 @@ export class TaskGraphScheduler {
     const summaries = new Map<string, TaskNodeExecutionSummary>();
     const outputs = new Map<string, JsonValue>();
     const usedWorkspaceIds = new Set<string>();
-    let totalOutputBytes = 0;
+    let totalOutputBytes = recoverySnapshot?.totalOutputBytes ?? 0;
+    if (recoverySnapshot !== undefined) {
+      for (const recovered of recoverySnapshot.nodes) {
+        status.set(recovered.nodeId, recovered.status);
+        if (recovered.status === "completed") {
+          if (recovered.output === undefined) {
+            throw new TaskGraphRecoveryError("A recovered completed node is missing its encrypted output");
+          }
+          outputs.set(recovered.nodeId, recovered.output);
+        }
+        if (recovered.status !== "pending") {
+          summaries.set(recovered.nodeId, Object.freeze({
+            nodeId: recovered.nodeId,
+            status: recovered.status,
+            attempts: recovered.attempts,
+            ...(recovered.output === undefined ? {} : { output: recovered.output }),
+            outputBytes: recovered.outputBytes,
+            findings: Object.freeze([]),
+            ...(recovered.failureCode === undefined ? {} : { failureCode: recovered.failureCode }),
+          }));
+        }
+      }
+      if (
+        this.#options.failFast === true &&
+        recoverySnapshot.nodes.some((node) =>
+          node.status !== "pending" &&
+          node.status !== "completed"
+        )
+      ) {
+        controller.abort(new Error("Recovered graph contains unfinished or uncertain work"));
+      }
+    }
+    if (totalOutputBytes > this.#options.maxTotalOutputBytes) {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      if (recoveryStore !== undefined && recoveryLease !== undefined) {
+        await recoveryStore.releaseLease(recoveryLease).catch(() => undefined);
+      }
+      throw new TaskGraphRecoveryError("Recovered task graph output usage exceeds the configured total output budget");
+    }
 
     const executeNode = async (node: TaskGraphNode): Promise<void> => {
       const maxAttempts = Math.min(
@@ -257,24 +490,31 @@ export class TaskGraphScheduler {
   
 
         try {
-          workspace = await this.#options.workspaceManager.create({
-            graphId: validated.id,
-            nodeId: node.id,
-            attempt: attempts,
-            signal,
-          });
-          signal.throwIfAborted();
-          validateWorkspaceId(workspace.id);
-          if (usedWorkspaceIds.has(workspace.id)) {
-            throw new Error("Workspace manager reused a workspace identity");
-          }
-          usedWorkspaceIds.add(workspace.id);
+          const graphBinding = createHash("sha256").update(validated.id, "utf8").digest("hex").slice(0, 12);
+          const requestedWorkspaceId = "workspace-" + graphBinding + "-" + randomUUID();
           await recordEvent({
             type: "node.started",
             nodeId: node.id,
             attempt: attempts,
-            workspaceId: workspace.id,
+            workspaceId: requestedWorkspaceId,
           });
+          signal.throwIfAborted();
+          workspace = await this.#options.workspaceManager.create({
+            graphId: validated.id,
+            nodeId: node.id,
+            attempt: attempts,
+            workspaceId: requestedWorkspaceId,
+            signal,
+          });
+          signal.throwIfAborted();
+          validateWorkspaceId(workspace.id);
+          if (workspace.id !== requestedWorkspaceId) {
+            throw new Error("Workspace manager did not honor the scheduler-issued workspace identity");
+          }
+          if (usedWorkspaceIds.has(workspace.id)) {
+            throw new Error("Workspace manager reused a workspace identity");
+          }
+          usedWorkspaceIds.add(workspace.id);
 
           const inputSnapshot = createJsonSnapshot(
             node.input,
@@ -293,11 +533,11 @@ export class TaskGraphScheduler {
           const outputSnapshot = createJsonSnapshot(rawOutput, this.#options.maxNodeOutputBytes);
           output = outputSnapshot.value;
           outputBytes = outputSnapshot.byteLength;
-          if (totalOutputBytes + outputBytes > this.#options.maxTotalOutputBytes) {
+          totalOutputBytes += outputBytes;
+          if (totalOutputBytes > this.#options.maxTotalOutputBytes) {
             failureCode = "TOTAL_OUTPUT_BUDGET_EXCEEDED";
             throw new RangeError("Task graph exceeded its cumulative output budget");
           }
-          totalOutputBytes += outputBytes;
 
           review = validateReview(await this.#options.review(Object.freeze({
             graphId: validated.id,
@@ -393,13 +633,25 @@ export class TaskGraphScheduler {
             return;
           }
           try {
-            await recordEvent({
+            await recordNodeCompleted({
               type: "node.completed",
               nodeId: node.id,
               attempt: attempts,
               outputBytes,
-            });
+            }, output);
           } catch {
+            try {
+              await recordEvent({
+                type: "node.needs-attention",
+                nodeId: node.id,
+                attempt: attempts,
+                workspaceId: requestedWorkspaceId,
+                outputBytes,
+                failureCode: "TASK_JOURNAL_FAILURE",
+              });
+            } catch {
+              // The uncheckpointed completion remains recoverable only as needs-attention.
+            }
             status.set(node.id, "needs-attention");
             summaries.set(node.id, Object.freeze({
               nodeId: node.id,
@@ -430,6 +682,8 @@ export class TaskGraphScheduler {
               type: "node.needs-attention",
               nodeId: node.id,
               attempt: attempts,
+              workspaceId: requestedWorkspaceId,
+              outputBytes,
               failureCode,
             });
           } catch {
@@ -451,12 +705,38 @@ export class TaskGraphScheduler {
           return;
         }
         lastFailureCode = failureCode;
-        if (retryAllowed) continue;
+        if (retryAllowed) {
+          try {
+            // Persist failed-attempt output bytes before a new attempt can begin.
+            await recordEvent({
+              type: "node.failed",
+              nodeId: node.id,
+              attempt: attempts,
+              workspaceId: requestedWorkspaceId,
+              outputBytes,
+              failureCode: lastFailureCode,
+            });
+          } catch {
+            status.set(node.id, "needs-attention");
+            summaries.set(node.id, Object.freeze({
+              nodeId: node.id,
+              status: "needs-attention",
+              attempts,
+              outputBytes,
+              findings: finalFindings,
+              failureCode: "TASK_JOURNAL_FAILURE",
+            }));
+            return;
+          }
+          continue;
+        }
         try {
           await recordEvent({
             type: "node.failed",
             nodeId: node.id,
             attempt: attempts,
+            workspaceId: requestedWorkspaceId,
+            outputBytes,
             failureCode: lastFailureCode,
           });
         } catch {
@@ -531,7 +811,19 @@ export class TaskGraphScheduler {
           if (!node.dependsOn.every((dependency) => status.get(dependency) === "completed")) continue;
 
           status.set(id, "running");
-          const task = executeNode(node).then(() => id);
+          const task = executeNode(node).catch((error: unknown) => {
+            status.set(id, "needs-attention");
+            summaries.set(id, Object.freeze({
+              nodeId: id,
+              status: "needs-attention",
+              attempts: 0,
+              outputBytes: 0,
+              findings: Object.freeze([]),
+              failureCode: error instanceof TaskGraphJournalWriteError
+                ? "TASK_JOURNAL_FAILURE"
+                : "SCHEDULER_INTERNAL_FAILURE",
+            }));
+          }).then(() => id);
           active.set(id, task);
         }
       }
@@ -566,6 +858,18 @@ export class TaskGraphScheduler {
       }
     }
 
+    const finishLease = async (): Promise<void> => {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      if (renewalPromise !== undefined) await renewalPromise;
+      if (recoveryStore !== undefined && recoveryLease !== undefined) {
+        try {
+          await recoveryStore.releaseLease(recoveryLease);
+        } catch {
+          // Expired or fenced leases are already unavailable to this scheduler.
+        }
+      }
+    };
+
     const nodes: TaskNodeExecutionSummary[] = validated.nodes.map((node) => summaries.get(node.id) ?? Object.freeze({
       nodeId: node.id,
       status: status.get(node.id) ?? "blocked",
@@ -581,6 +885,7 @@ export class TaskGraphScheduler {
           type: node.status === "blocked" ? "node.blocked" : "node.cancelled",
           nodeId: node.nodeId,
           ...(node.attempts < 1 ? {} : { attempt: node.attempts }),
+          outputBytes: node.outputBytes,
           failureCode: node.failureCode ?? (node.status === "cancelled" ? "ABORTED" : "DEPENDENCY_NOT_COMPLETED"),
         });
       } catch {
@@ -618,6 +923,7 @@ export class TaskGraphScheduler {
         ...(finalStatus === "cancelled" ? { failureCode: "ABORTED" } : {}),
       });
     } catch {
+      await finishLease();
       return Object.freeze({
         graphId: validated.id,
         status: "needs-attention",
@@ -626,6 +932,7 @@ export class TaskGraphScheduler {
         outputBytes: totalOutputBytes,
       });
     }
+    await finishLease();
     return Object.freeze({
       graphId: validated.id,
       status: finalStatus,
