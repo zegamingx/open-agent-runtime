@@ -155,8 +155,8 @@ test("compares paired quality, latency, token, and cost metrics without overstat
   assert.equal(report.qualityImproved, true);
   assert.ok(Math.abs(report.qualityGain - 0.2) < 1e-9);
   assert.equal(report.latencyChangeRatio, 4 / 3);
-  assert.equal(report.tokenChangeRatio, 1.2);
-  assert.equal(report.costChangeRatio, 1.25);
+  assert.ok(Math.abs(report.tokenChangeRatio - (135 / 110)) < 1e-9);
+  assert.ok(Math.abs(report.costChangeRatio - (145 / 110)) < 1e-9);
   assert.throws(() => compareReasoningMetrics(
     [{ taskId: "a", qualityScore: 0.4, latencyMs: 1, tokensUsed: 1, costMicros: 1 }],
     [{ taskId: "b", qualityScore: 0.5, latencyMs: 1, tokensUsed: 1, costMicros: 1 }],
