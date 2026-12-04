@@ -204,3 +204,23 @@ export {
   type ScoredMemoryRecord,
   type SqliteScopedMemoryStoreOptions,
 } from "./core/memory/sqlite-scoped-memory-store.ts";
+
+
+export {
+  ReasoningBudgetError,
+  ReasoningRouter,
+  classifyReasoningTask,
+  compareReasoningMetrics,
+  type ReasoningArtifact,
+  type ReasoningBenchmarkSummary,
+  type ReasoningBudget,
+  type ReasoningCandidateScore,
+  type ReasoningEngine,
+  type ReasoningMetric,
+  type ReasoningMode,
+  type ReasoningPlanStep,
+  type ReasoningRouterOptions,
+  type ReasoningRunResult,
+  type ReasoningSignals,
+  type ReasoningTask,
+} from "./core/reasoning/reasoning-router.ts";

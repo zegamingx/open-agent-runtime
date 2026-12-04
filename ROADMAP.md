@@ -98,6 +98,8 @@ Exit criteria: retrieval is measurable, provenance is preserved, and memory cann
 - Add optional candidate generation/voting or Tree of Thoughts for suitable tasks.
 - Track quality, latency, token use, and cost against a direct baseline.
 
+Current implementation: `ReasoningRouter` selects direct execution, bounded sequential planning, or candidate voting from host-derived complexity signals. Every route has input/output, aggregate token, cost, and wall-clock budgets; provider/model implementations are injected behind a vendor-neutral engine contract, and caller cancellation propagates to every stage. Candidate scores are bounded and ties preserve candidate order. `compareReasoningMetrics` requires paired task IDs and reports quality gain alongside latency, token, and cost ratios without claiming a win when the measured task sets differ. Unit tests cover routing boundaries, plan/candidate limits, aggregate budgets, cancellation, and paired metric comparison. M7 remains open until a reproducible held-out task suite demonstrates a quality gain that justifies the measured latency and cost; mock-engine tests are contract tests, not model-quality evidence.
+
 Exit criteria: advanced reasoning improves a defined task suite enough to justify its added cost and latency.
 
 ## M8 — Skill evaluation and evolution
