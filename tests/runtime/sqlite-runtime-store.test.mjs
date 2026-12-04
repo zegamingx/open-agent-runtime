@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -310,4 +310,276 @@ test("in-memory approval ledger remains available for isolated unit tests", asyn
   const approvalId = await ledger.issue(request, now + 60_000, now);
   const result = await ledger.consume(approvalId, request, now + 1);
   assert.equal(result.ok, true);
+});
+
+
+function createExternalCheckpointStore() {
+  const checkpoints = new Map();
+  let failNextAdvance = false;
+  let failNextRead = false;
+  return {
+    checkpoints,
+    setFailNextAdvance(value) {
+      failNextAdvance = value;
+    },
+    setFailNextRead(value) {
+      failNextRead = value;
+    },
+    async read(checkpointId) {
+      if (failNextRead) {
+        failNextRead = false;
+        throw new Error("external checkpoint read unavailable");
+      }
+      const current = checkpoints.get(checkpointId);
+      return current === undefined ? null : Object.freeze({ ...current });
+    },
+    async advance(checkpointId, expected, next) {
+      if (failNextAdvance) {
+        failNextAdvance = false;
+        throw new Error("external checkpoint service unavailable");
+      }
+      const current = checkpoints.get(checkpointId) ?? null;
+      const equal = (left, right) =>
+        left === null
+          ? right === null
+          : right !== null &&
+            left.sequence === right.sequence &&
+            left.eventHash === right.eventHash;
+      if (!equal(current, expected)) return false;
+      if (
+        current !== null &&
+        (
+          next.sequence < current.sequence ||
+          (next.sequence === current.sequence && next.eventHash !== current.eventHash)
+        )
+      ) return false;
+      checkpoints.set(checkpointId, Object.freeze({ ...next }));
+      return true;
+    },
+  };
+}
+
+function createAuditEvent(requestId, code = "AUTHORIZED") {
+  return {
+    eventType: "tool.execution",
+    timestampMs: now,
+    requestId,
+    userId: "user-001",
+    agentId: "agent-planner",
+    toolId: "calendar.event",
+    action: "create",
+    status: "authorized",
+    code,
+  };
+}
+
+test("external monotonic checkpoint rejects a valid but rolled-back SQLite backup", async () => {
+  const directory = createDirectory();
+  const keys = createKeys();
+  const checkpointId = "oar-production-runtime-audit";
+  const checkpointStore = createExternalCheckpointStore();
+  const databasePath = join(directory, "runtime.sqlite");
+  const backupPath = join(directory, "runtime-before-second-event.sqlite");
+
+  const first = new SqliteRuntimeStore({
+    databasePath,
+    ...keys,
+    auditCheckpointId: checkpointId,
+    auditCheckpointStore: checkpointStore,
+  });
+  await first.append(createAuditEvent("checkpoint-event-1"));
+  await first.verifyExternalAuditCheckpoint();
+  first.close();
+  copyFileSync(databasePath, backupPath);
+
+  const second = new SqliteRuntimeStore({
+    databasePath,
+    ...keys,
+    auditCheckpointId: checkpointId,
+    auditCheckpointStore: checkpointStore,
+  });
+  await second.append(createAuditEvent("checkpoint-event-2"));
+  const currentHead = checkpointStore.checkpoints.get(checkpointId);
+  assert.equal(currentHead.sequence, 2);
+  second.close();
+
+  copyFileSync(backupPath, databasePath);
+  const restored = new SqliteRuntimeStore({
+    databasePath,
+    ...keys,
+    auditCheckpointId: checkpointId,
+    auditCheckpointStore: checkpointStore,
+  });
+  await assert.rejects(
+    restored.verifyExternalAuditCheckpoint(),
+    /older than the external checkpoint/,
+  );
+  await assert.rejects(
+    restored.readAuditEventsWithExternalCheckpoint(),
+    /older than the external checkpoint/,
+  );
+  await assert.rejects(
+    restored.append(createAuditEvent("must-not-append-after-rollback")),
+    /older than the external checkpoint/,
+  );
+  restored.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("recovers the crash window between a local audit commit and external checkpoint advancement", async () => {
+  const directory = createDirectory();
+  const keys = createKeys();
+  const checkpointStore = createExternalCheckpointStore();
+  const checkpointId = "oar-runtime-crash-window";
+  const store = new SqliteRuntimeStore({
+    databasePath: join(directory, "runtime.sqlite"),
+    ...keys,
+    auditCheckpointId: checkpointId,
+    auditCheckpointStore: checkpointStore,
+  });
+  await store.verifyExternalAuditCheckpoint();
+  assert.equal(checkpointStore.checkpoints.get(checkpointId).sequence, 0);
+
+  checkpointStore.setFailNextAdvance(true);
+  await assert.rejects(
+    store.append(createAuditEvent("locally-committed-before-anchor")),
+    /external checkpoint service unavailable/,
+  );
+  assert.equal(store.readAuditEvents().length, 1);
+  assert.equal(checkpointStore.checkpoints.get(checkpointId).sequence, 0);
+
+  await store.verifyExternalAuditCheckpoint();
+  assert.equal(checkpointStore.checkpoints.get(checkpointId).sequence, 1);
+  await store.append(createAuditEvent("second-event-after-reconciliation"));
+  assert.equal(checkpointStore.checkpoints.get(checkpointId).sequence, 2);
+  store.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("serializes checkpoint advancement across independent SQLite connections", async () => {
+  const directory = createDirectory();
+  const keys = createKeys();
+  const checkpointStore = createExternalCheckpointStore();
+  const checkpointId = "oar-runtime-concurrent-checkpoint";
+  const options = {
+    databasePath: join(directory, "runtime.sqlite"),
+    ...keys,
+    auditCheckpointId: checkpointId,
+    auditCheckpointStore: checkpointStore,
+  };
+  const first = new SqliteRuntimeStore(options);
+  const second = new SqliteRuntimeStore(options);
+  await Promise.all([
+    first.append(createAuditEvent("concurrent-event-1")),
+    second.append(createAuditEvent("concurrent-event-2")),
+  ]);
+  await first.verifyExternalAuditCheckpoint();
+  const events = first.readAuditEvents();
+  const external = checkpointStore.checkpoints.get(checkpointId);
+  assert.equal(events.length, 2);
+  assert.equal(external.sequence, 2);
+  const database = new Database(options.databasePath);
+  const localHead = database.prepare(
+    "SELECT sequence,event_hash FROM runtime_audit_head WHERE singleton=1",
+  ).get();
+  database.close();
+  assert.equal(external.eventHash, localHead.event_hash);
+  first.close();
+  second.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("requires the external checkpoint identity and store to be configured together", () => {
+  const directory = createDirectory();
+  const keys = createKeys();
+  assert.throws(() => new SqliteRuntimeStore({
+    databasePath: join(directory, "incomplete.sqlite"),
+    ...keys,
+    auditCheckpointId: "missing-store",
+  }), /must be configured together/);
+  assert.throws(() => new SqliteRuntimeStore({
+    databasePath: join(directory, "invalid-id.sqlite"),
+    ...keys,
+    auditCheckpointId: String.fromCharCode(0) + "invalid",
+    auditCheckpointStore: createExternalCheckpointStore(),
+  }), /non-empty identifier/);
+  rmSync(directory, { recursive: true, force: true });
+});
+
+
+test("requires explicit trusted enrollment when enabling an external checkpoint on existing history", async () => {
+  const directory = createDirectory();
+  const keys = createKeys();
+  const databasePath = join(directory, "runtime.sqlite");
+  const original = new SqliteRuntimeStore({ databasePath, ...keys });
+  await original.append(createAuditEvent("pre-checkpoint-event"));
+  original.close();
+
+  const checkpointId = "oar-existing-history-enrollment";
+  const checkpointStore = createExternalCheckpointStore();
+  const protectedStore = new SqliteRuntimeStore({
+    databasePath,
+    ...keys,
+    auditCheckpointId: checkpointId,
+    auditCheckpointStore: checkpointStore,
+  });
+  await assert.rejects(
+    protectedStore.verifyExternalAuditCheckpoint(),
+    /explicit trusted enrollment is required/,
+  );
+  const localHead = protectedStore.readLocalAuditCheckpoint();
+  assert.equal(localHead.sequence, 1);
+  assert.equal(await checkpointStore.advance(checkpointId, null, localHead), true);
+  await protectedStore.verifyExternalAuditCheckpoint();
+  assert.equal((await checkpointStore.read(checkpointId)).sequence, 1);
+  protectedStore.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+
+test("rejects an external checkpoint with a same-sequence but divergent hash", async () => {
+  const directory = createDirectory();
+  const keys = createKeys();
+  const checkpointStore = createExternalCheckpointStore();
+  const checkpointId = "oar-runtime-checkpoint-divergence";
+  const store = new SqliteRuntimeStore({
+    databasePath: join(directory, "runtime.sqlite"),
+    ...keys,
+    auditCheckpointId: checkpointId,
+    auditCheckpointStore: checkpointStore,
+  });
+  await store.append(createAuditEvent("checkpoint-divergence-event"));
+  const current = checkpointStore.checkpoints.get(checkpointId);
+  checkpointStore.checkpoints.set(checkpointId, {
+    sequence: current.sequence,
+    eventHash: "f".repeat(64),
+  });
+  await assert.rejects(
+    store.verifyExternalAuditCheckpoint(),
+    /diverges from the external checkpoint/,
+  );
+  store.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+test("checkpoint read failure before the write-ahead transaction prevents any local append", async () => {
+  const directory = createDirectory();
+  const keys = createKeys();
+  const checkpointId = "oar-runtime-checkpoint-prewrite-failure";
+  const checkpointStore = createExternalCheckpointStore();
+  const store = new SqliteRuntimeStore({
+    databasePath: join(directory, "runtime.sqlite"),
+    ...keys,
+    auditCheckpointId: checkpointId,
+    auditCheckpointStore: checkpointStore,
+  });
+  await store.verifyExternalAuditCheckpoint();
+  checkpointStore.setFailNextRead(true);
+  await assert.rejects(
+    store.append(createAuditEvent("must-not-be-written")),
+    /external checkpoint read unavailable/,
+  );
+  assert.equal(store.readAuditEvents().length, 0);
+  store.close();
+  rmSync(directory, { recursive: true, force: true });
 });

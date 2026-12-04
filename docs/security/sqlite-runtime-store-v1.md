@@ -35,7 +35,26 @@ The sink persists only a whitelisted metadata record: event ID, sequence, timest
 
 Each event hash is HMAC-SHA-256 over the sequence, previous hash, event ID, and canonical event JSON. An authenticated head row stores the last sequence/hash. The store verifies the full chain during initialization and on explicit read/verify operations. SQLite triggers prevent ordinary UPDATE/DELETE access to event rows.
 
-This is tamper-evident local storage, not a tamper-proof remote ledger. A local administrator can replace the database with an older valid copy. Detecting rollback requires the host to periodically persist a signed audit-head checkpoint outside this database (for example, a protected OS keystore or remote append-only service).
+This is tamper-evident local storage, not a tamper-proof remote ledger. A local administrator can replace the database with an older valid copy. To detect rollback, configure both `auditCheckpointId` and a host-owned `ExternalAuditCheckpointStore`. The checkpoint service must live outside the SQLite backup/restore domain and provide authenticated linearizable (or read-after-write consistent) reads with atomic compare-and-advance across processes.
+
+On every audit append the runtime verifies that the external checkpoint is an ancestor of the local HMAC chain before the SQLite write, commits the event, then advances the external checkpoint. A mismatch, rollback, malformed checkpoint, or unavailable service prevents the pre-dispatch audit append from succeeding; ToolExecutor therefore cannot dispatch the handler. If SQLite commits but the external update fails, append returns an uncertain error. A later startup can reconcile an external checkpoint that is behind the authenticated local chain; it never accepts an external checkpoint ahead of the database or an equal-sequence hash mismatch.
+
+Example:
+
+```ts
+const runtimeStore = new SqliteRuntimeStore({
+  databasePath: "/var/lib/oar/runtime.sqlite",
+  approvalKey: loadApprovalKey(),
+  auditKey: loadAuditKey(),
+  auditCheckpointId: "production-runtime-audit",
+  auditCheckpointStore: hostMonotonicCheckpointStore,
+});
+
+// Do this after opening the database and before accepting tool calls.
+await runtimeStore.verifyExternalAuditCheckpoint();
+```
+
+New empty databases may automatically enroll the genesis sequence. If an existing non-empty database is first configured with external checkpointing, the host must independently confirm that it is the authoritative history, obtain `readLocalAuditCheckpoint()`, and explicitly seed the external service. A missing external checkpoint for non-empty local history is rejected rather than silently recreated. Checkpoint IDs must be stable and unique per runtime audit history.
 
 ## Failure semantics
 

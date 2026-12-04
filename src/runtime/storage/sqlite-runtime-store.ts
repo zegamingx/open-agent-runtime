@@ -20,6 +20,25 @@ import {
 } from "../../core/security/policy.ts";
 import type { ToolAuditSink, ToolExecutionAuditEvent } from "../tools/tool-executor.ts";
 
+export interface AuditCheckpoint {
+  readonly sequence: number;
+  readonly eventHash: string;
+}
+
+/**
+ * Host-owned monotonic checkpoint service. Implementations must authenticate their
+ * storage, provide linearizable/read-after-write reads, and provide atomic
+ * compare-and-advance semantics across processes.
+ */
+export interface ExternalAuditCheckpointStore {
+  read(checkpointId: string): Promise<AuditCheckpoint | null>;
+  advance(
+    checkpointId: string,
+    expected: AuditCheckpoint | null,
+    next: AuditCheckpoint,
+  ): Promise<boolean>;
+}
+
 export interface SqliteRuntimeStoreOptions {
   readonly databasePath: string;
   /** Stable 256-bit key from an OS keystore or external secret manager. Never store it beside the DB. */
@@ -28,6 +47,10 @@ export interface SqliteRuntimeStoreOptions {
   readonly auditKey: Uint8Array;
   readonly busyTimeoutMs?: number;
   readonly maxApprovalParameterBytes?: number;
+  /** Stable host-owned identity for the external rollback checkpoint. */
+  readonly auditCheckpointId?: string;
+  /** Must live outside this SQLite database and outside its backup/restore domain. */
+  readonly auditCheckpointStore?: ExternalAuditCheckpointStore;
 }
 
 interface ApprovalRow {
@@ -216,6 +239,8 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
   readonly #approvalKey: Buffer;
   readonly #auditKey: Buffer;
   readonly #maxApprovalParameterBytes: number;
+  readonly #auditCheckpointId: string | undefined;
+  readonly #auditCheckpointStore: ExternalAuditCheckpointStore | undefined;
   #closed = false;
 
   constructor(options: SqliteRuntimeStoreOptions) {
@@ -240,6 +265,39 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
       throw new TypeError("approvalKey and auditKey must be distinct");
     }
 
+    if (
+      (options.auditCheckpointId === undefined) !==
+      (options.auditCheckpointStore === undefined)
+    ) {
+      approvalKey.fill(0);
+      auditKey.fill(0);
+      throw new TypeError("auditCheckpointId and auditCheckpointStore must be configured together");
+    }
+    const auditCheckpointId = options.auditCheckpointId;
+    if (
+      auditCheckpointId !== undefined &&
+      (
+        auditCheckpointId.trim().length === 0 ||
+        auditCheckpointId.length > 256 ||
+        auditCheckpointId.includes("\u0000")
+      )
+    ) {
+      approvalKey.fill(0);
+      auditKey.fill(0);
+      throw new TypeError("auditCheckpointId must be a non-empty identifier of at most 256 characters");
+    }
+    if (
+      options.auditCheckpointStore !== undefined &&
+      (
+        typeof options.auditCheckpointStore.read !== "function" ||
+        typeof options.auditCheckpointStore.advance !== "function"
+      )
+    ) {
+      approvalKey.fill(0);
+      auditKey.fill(0);
+      throw new TypeError("auditCheckpointStore must implement read and atomic advance");
+    }
+
     const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 1) {
       approvalKey.fill(0);
@@ -248,6 +306,8 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
     }
     this.#maxApprovalParameterBytes =
       options.maxApprovalParameterBytes ?? DEFAULT_MAX_APPROVAL_PARAMETER_BYTES;
+    this.#auditCheckpointId = auditCheckpointId;
+    this.#auditCheckpointStore = options.auditCheckpointStore;
     if (
       !Number.isSafeInteger(this.#maxApprovalParameterBytes) ||
       this.#maxApprovalParameterBytes < 1
@@ -412,6 +472,7 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
 
   async append(event: ToolExecutionAuditEvent): Promise<void> {
     this.#assertOpen();
+    await this.#synchronizeExternalAuditCheckpoint();
     requireTimestamp(event.timestampMs, "timestampMs");
     this.#validateAuditText(event.requestId, "requestId");
     this.#validateAuditText(event.userId, "userId");
@@ -468,6 +529,13 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
       ).run(nextSequence, eventHash, headMac);
     });
     transaction.immediate();
+    await this.#synchronizeExternalAuditCheckpoint();
+  }
+
+  async readAuditEventsWithExternalCheckpoint(): Promise<readonly PersistentToolAuditEvent[]> {
+    this.#assertOpen();
+    await this.verifyExternalAuditCheckpoint();
+    return this.readAuditEvents();
   }
 
   readAuditEvents(): readonly PersistentToolAuditEvent[] {
@@ -497,6 +565,36 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
         code: parsed.code,
       });
     }));
+  }
+
+  /**
+   * Verifies the local HMAC chain against a host-owned monotonic checkpoint.
+   * If the database is ahead of the external head (for example, a crash after
+   * SQLite commit but before checkpoint advancement), it safely advances the
+   * external head. A database older than the external head is rejected as rollback.
+   */
+  /**
+   * Returns the authenticated local head for explicit first-time enrollment
+   * of an existing database into a host-owned checkpoint service.
+   * Only call this after the host has independently established that this is
+   * the authoritative database, not a restored backup.
+   */
+  readLocalAuditCheckpoint(): AuditCheckpoint {
+    this.#assertOpen();
+    this.verifyAuditIntegrity();
+    const head = this.#database.prepare(
+      "SELECT sequence,event_hash,head_mac FROM runtime_audit_head WHERE singleton=1",
+    ).get() as AuditHeadRow | undefined;
+    if (head === undefined || !this.#verifyHead(head)) {
+      throw new AuditIntegrityError("Local audit head authentication failed");
+    }
+    return Object.freeze({ sequence: head.sequence, eventHash: head.event_hash });
+  }
+
+  async verifyExternalAuditCheckpoint(): Promise<void> {
+    this.#assertOpen();
+    this.verifyAuditIntegrity();
+    await this.#synchronizeExternalAuditCheckpoint();
   }
 
   verifyAuditIntegrity(): void {
@@ -589,6 +687,83 @@ export class SqliteRuntimeStore implements ApprovalStore, ToolAuditSink {
       this.#database.pragma("user_version = " + String(SCHEMA_VERSION));
     });
     transaction.exclusive();
+  }
+
+  async #synchronizeExternalAuditCheckpoint(): Promise<void> {
+    const checkpointStore = this.#auditCheckpointStore;
+    const checkpointId = this.#auditCheckpointId;
+    if (checkpointStore === undefined || checkpointId === undefined) return;
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      // Read the external head first. Every accepted external advance follows a committed
+      // SQLite write, so the subsequent local read observes at least that database head.
+      const externalSource = await checkpointStore.read(checkpointId);
+      const head = this.#database.prepare(
+        "SELECT sequence,event_hash,head_mac FROM runtime_audit_head WHERE singleton=1",
+      ).get() as AuditHeadRow | undefined;
+      if (head === undefined || !this.#verifyHead(head)) {
+        throw new AuditIntegrityError("Local audit head authentication failed during external checkpoint verification");
+      }
+      if (!Number.isSafeInteger(head.sequence) || head.sequence < 0) {
+        throw new AuditIntegrityError("Local audit sequence is invalid");
+      }
+      let external: AuditCheckpoint | null = null;
+      if (externalSource !== null) {
+        if (
+          typeof externalSource !== "object" ||
+          !Number.isSafeInteger(externalSource.sequence) ||
+          externalSource.sequence < 0 ||
+          typeof externalSource.eventHash !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(externalSource.eventHash)
+        ) {
+          throw new AuditIntegrityError("External audit checkpoint is malformed");
+        }
+        external = Object.freeze({
+          sequence: externalSource.sequence,
+          eventHash: externalSource.eventHash,
+        });
+      }
+
+      if (external === null && head.sequence !== 0) {
+        throw new AuditIntegrityError(
+          "External audit checkpoint is missing for a non-empty history; explicit trusted enrollment is required",
+        );
+      }
+
+      if (external !== null) {
+        if (external.sequence > head.sequence) {
+          throw new AuditIntegrityError(
+            "Runtime audit database is older than the external checkpoint; rollback or stale restore detected",
+          );
+        }
+        if (external.sequence === head.sequence) {
+          if (external.eventHash !== head.event_hash) {
+            throw new AuditIntegrityError("Runtime audit head diverges from the external checkpoint");
+          }
+          return;
+        }
+        const ancestor = external.sequence === 0
+          ? ZERO_HASH
+          : (
+            this.#database.prepare(
+              "SELECT event_hash FROM runtime_audit_events WHERE sequence=?",
+            ).get(external.sequence) as { readonly event_hash: string } | undefined
+          )?.event_hash;
+        if (ancestor !== external.eventHash) {
+          throw new AuditIntegrityError("External audit checkpoint is not an ancestor of the local event chain");
+        }
+      }
+
+      const next: AuditCheckpoint = Object.freeze({
+        sequence: head.sequence,
+        eventHash: head.event_hash,
+      });
+      if (await checkpointStore.advance(checkpointId, external, next)) return;
+    }
+
+    throw new AuditIntegrityError(
+      "External audit checkpoint changed concurrently too many times; refusing to continue",
+    );
   }
 
   #headMac(sequence: number, eventHash: string): string {

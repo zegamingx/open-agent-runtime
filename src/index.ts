@@ -136,6 +136,8 @@ export {
 export {
   AuditIntegrityError,
   SqliteRuntimeStore,
+  type AuditCheckpoint,
+  type ExternalAuditCheckpointStore,
   type PersistentToolAuditEvent,
   type SqliteRuntimeStoreOptions,
 } from "./runtime/storage/sqlite-runtime-store.ts";
