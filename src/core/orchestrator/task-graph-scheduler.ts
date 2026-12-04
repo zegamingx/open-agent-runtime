@@ -489,9 +489,11 @@ export class TaskGraphScheduler {
         let retryAllowed = false;
   
 
+        const graphBinding = createHash("sha256").update(validated.id, "utf8").digest("hex").slice(0, 12);
+        const requestedWorkspaceId = "workspace-" + graphBinding + "-" + randomUUID();
+
         try {
-          const graphBinding = createHash("sha256").update(validated.id, "utf8").digest("hex").slice(0, 12);
-          const requestedWorkspaceId = "workspace-" + graphBinding + "-" + randomUUID();
+
           await recordEvent({
             type: "node.started",
             nodeId: node.id,

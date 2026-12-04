@@ -541,50 +541,56 @@ function projectRecoveryNodeStates(
       state.status = "running";
       state.attempts = event.attempt ?? state.attempts;
       state.outputBytes = 0;
-      state.workspaceId = event.workspaceId;
-      state.failureCode = undefined;
-      state.outputEvent = undefined;
+      if (event.workspaceId === undefined) delete state.workspaceId;
+      else state.workspaceId = event.workspaceId;
+      delete state.failureCode;
+      delete state.outputEvent;
     } else if (event.type === "node.completed") {
       state.status = "completed";
       state.attempts = event.attempt ?? state.attempts;
       state.outputBytes = event.outputBytes ?? 0;
-      state.workspaceId = undefined;
-      state.failureCode = undefined;
+      delete state.workspaceId;
+      delete state.failureCode;
       state.outputEvent = event;
     } else if (event.type === "node.failed") {
       state.status = "failed";
       state.attempts = event.attempt ?? state.attempts;
       state.outputBytes = event.outputBytes ?? 0;
-      state.workspaceId = event.workspaceId ?? state.workspaceId;
-      state.failureCode = event.failureCode;
-      state.outputEvent = undefined;
+      if (event.workspaceId !== undefined) state.workspaceId = event.workspaceId;
+      if (event.failureCode === undefined) delete state.failureCode;
+      else state.failureCode = event.failureCode;
+      delete state.outputEvent;
     } else if (event.type === "node.review-rejected") {
       state.status = "review-rejected";
       state.attempts = event.attempt ?? state.attempts;
       state.outputBytes = event.outputBytes ?? 0;
-      state.workspaceId = undefined;
-      state.failureCode = event.failureCode;
-      state.outputEvent = undefined;
+      delete state.workspaceId;
+      if (event.failureCode === undefined) delete state.failureCode;
+      else state.failureCode = event.failureCode;
+      delete state.outputEvent;
     } else if (event.type === "node.blocked") {
       state.status = "blocked";
       state.attempts = event.attempt ?? state.attempts;
-      state.workspaceId = undefined;
-      state.failureCode = event.failureCode;
-      state.outputEvent = undefined;
+      delete state.workspaceId;
+      if (event.failureCode === undefined) delete state.failureCode;
+      else state.failureCode = event.failureCode;
+      delete state.outputEvent;
     } else if (event.type === "node.cancelled") {
       state.status = "cancelled";
       state.attempts = event.attempt ?? state.attempts;
       state.outputBytes = event.outputBytes ?? state.outputBytes;
-      state.workspaceId = undefined;
-      state.failureCode = event.failureCode;
-      state.outputEvent = undefined;
+      delete state.workspaceId;
+      if (event.failureCode === undefined) delete state.failureCode;
+      else state.failureCode = event.failureCode;
+      delete state.outputEvent;
     } else if (event.type === "node.needs-attention") {
       state.status = "needs-attention";
       state.attempts = event.attempt ?? state.attempts;
       state.outputBytes = event.outputBytes ?? state.outputBytes;
-      state.workspaceId = event.workspaceId ?? state.workspaceId;
-      state.failureCode = event.failureCode;
-      state.outputEvent = undefined;
+      if (event.workspaceId !== undefined) state.workspaceId = event.workspaceId;
+      if (event.failureCode === undefined) delete state.failureCode;
+      else state.failureCode = event.failureCode;
+      delete state.outputEvent;
     }
   }
   return states;
@@ -1052,10 +1058,11 @@ export class SqliteTaskGraphJournal implements TaskGraphRecoveryStore {
         throw new TaskGraphJournalIntegrityError("Authenticated task graph output events exceed the 128 MiB recovery limit");
       }
       const starts = events.filter((event) => event.type === "graph.started");
+      const firstStart = starts[0];
       if (
-        starts.length < 1 ||
+        firstStart === undefined ||
         starts.some((event) => event.payloadDigest !== row.graph_digest) ||
-        starts[0].occurredAtMs !== row.created_at_ms
+        firstStart.occurredAtMs !== row.created_at_ms
       ) {
         throw new TaskGraphJournalIntegrityError("Encrypted graph snapshot is not bound to its lifecycle events");
       }
@@ -1272,7 +1279,11 @@ export class SqliteTaskGraphJournal implements TaskGraphRecoveryStore {
       }
       const events = this.#readEventsWithinTransaction(lease.graphId);
       const states = projectRecoveryNodeStates(graph, events);
-      const state = states.get(event.nodeId);
+      const completedNodeId = event.nodeId;
+      if (completedNodeId === undefined) {
+        throw new TypeError("node.completed requires a node ID");
+      }
+      const state = states.get(completedNodeId);
       if (
         state === undefined ||
         state.status !== "running" ||
@@ -1371,10 +1382,11 @@ export class SqliteTaskGraphJournal implements TaskGraphRecoveryStore {
       const graph = this.#loadValidatedGraph(graphRow);
       const events = this.#readEventsWithinTransaction(graphId);
       const startEvents = events.filter((event) => event.type === "graph.started");
+      const firstStart = startEvents[0];
       if (
-        startEvents.length < 1 ||
+        firstStart === undefined ||
         startEvents.some((event) => event.payloadDigest !== graphRow.graph_digest) ||
-        startEvents[0].occurredAtMs !== graphRow.created_at_ms
+        firstStart.occurredAtMs !== graphRow.created_at_ms
       ) {
         throw new TaskGraphJournalIntegrityError("Graph snapshot is not bound to its authenticated graph.started events");
       }
